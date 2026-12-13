@@ -34,7 +34,7 @@ const QUOTA_BIZ_CODES = new Set([40_093_002, 22009, 304023, 304045]);
 const PROACTIVE_REFUSED_CODES = new Set([40_054_005, 11253, 11254]);
 
 export interface QqSdkBotLike {
-  use?(middleware: (ctx: any, next: () => Promise<void>) => Promise<void>): void;
+  use?(middleware: (ctx: any, next: () => Promise<void>) => void | Promise<void>): void;
   on(event: string, listener: (...args: any[]) => void): void;
   start(signal?: AbortSignal): Promise<void>;
   stop(): void;
@@ -348,8 +348,9 @@ export class QqOfficialTransport implements ImTransport {
     };
 
     let bot: QqSdkBotLike;
-    let sanitizerMw: ((ctx: any, next: () => Promise<void>) => Promise<void>) | null = null;
-    let typingMw: ((ctx: any, next: () => Promise<void>) => Promise<void>) | null = null;
+    type Middleware = Parameters<NonNullable<QqSdkBotLike['use']>>[0];
+    let sanitizerMw: Middleware | null = null;
+    let typingMw: Middleware | null = null;
 
     if (this.deps.createBot) {
       bot = await this.deps.createBot({

@@ -370,6 +370,78 @@ export function ImComposerBar(props: {
   );
 }
 
+function GroupTrialPanel({ sessionId }: { sessionId: string }) {
+  const [layer, setLayer] = React.useState('audience');
+  const [view, setView] = React.useState<any>(null);
+  const [draft, setDraft] = React.useState<Record<string, string>>({});
+  const [hours, setHours] = React.useState(1);
+  const [adaptive, setAdaptive] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [message, setMessage] = React.useState('');
+  const reset = () => { setMessage(''); setView((v: any) => v && { ...v, token: null }); };
+  const submit = async (action: string, target = layer) => {
+    if (busy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const rule = Object.fromEntries(Object.entries(draft).map(([key, value]) =>
+        [key, value.trim() ? Number(value) : null]));
+      const result = await imStore.groupTrial(sessionId, {
+        action, layer: target, rule, hours, adaptive, token: view?.token, revision: view?.revision,
+      });
+      setView(result);
+      if (action !== 'preview') {
+        setAdaptive(false);
+        setDraft(Object.fromEntries(Object.entries(result.effective).map(([k, v]) => [k, String(v)])));
+      }
+      if (action === 'apply') setMessage('已生效，到期自动恢复继承。');
+      if (action === 'rollback') setMessage('已撤销，当前规则已刷新。');
+    } catch (err) {
+      reset();
+      setMessage(err instanceof Error ? err.message : '操作失败，请刷新');
+    } finally { setBusy(false); }
+  };
+  const button = (label: string, action: string, primary = false) =>
+    h('button', { type: 'button', className: 'cim-btn sm' + (primary ? ' primary' : ''),
+      disabled: busy, onClick: () => void submit(action) }, label);
+  const sources: Record<string, string> = {
+    global: '全局', audience: '本群试验', session: '会话试验', config_role: '角色',
+    config_field: '场域', config_audience: '群聊', config_session: '会话', config_installation: '安装配置',
+  };
+  return h('div', { className: 'cim-card', style: { display: 'grid', gap: 9, fontSize: 12, lineHeight: 1.6 } },
+    h('div', { className: 'cim-card-title' }, '群聊插话规则', button(view ? '刷新' : '查看与试调', 'inspect')),
+    message && h('div', { role: 'status' }, message),
+    view && h(React.Fragment, null,
+      h('div', null, '生效来源 · ' + (sources[view.source] ?? view.source),
+        h('div', null, `阈值 ${view.effective.threshold}　已用 ${view.used}/${view.effective.daily} 次　间隔 ${view.effective.interval} 秒`)),
+      h('select', { className: 'cim-select', value: layer, disabled: busy, 'aria-label': '试验范围',
+        onChange: (e: any) => { setLayer(e.target.value); setView(null); void submit('inspect', e.target.value); } },
+        h('option', { value: 'audience' }, '整个群聊'), h('option', { value: 'session' }, '仅此会话')),
+      h('div', { className: 'cim-muted-text' },
+        `Core 最近 100 次跳过中，决策 ${view.skips.decision}，额度 ${view.skips.daily}，间隔 ${view.skips.interval}，其他 ${view.skips.other}。每日额度按群共享，UTC 零点重置。`),
+      view.suggested > 0 && h('div', null, view.adjustment > 0 ? '负反馈较多，已临时提高阈值 0.05。' : '负反馈较多，建议试着将阈值提高 0.05。'),
+      view.until ? h(React.Fragment, null,
+        h('div', null, '试验到期时间 ' + new Date(view.until).toLocaleString()),
+        view.shadowed && h('div', null, '此会话的规则优先于群聊试验。'),
+        button('撤销本层试验', 'rollback'))
+      : view.shadowed ? h('div', null, '当前会话已有优先试验，请切到「仅此会话」查看。')
+      : h(React.Fragment, null,
+        ...[['threshold', '插话阈值', 0, 1, 0.05], ['daily', '每日上限', 1, 200, 1], ['interval', '最短间隔（秒）', 1, 3600, 1]]
+          .map(([key, label, min, max, step]) => h('label', { key, style: { display: 'grid', gridTemplateColumns: '1fr 86px', alignItems: 'center' } },
+            label, h('input', { type: 'number', className: 'cim-input', min, max, step, disabled: busy,
+              value: draft[String(key)] ?? '', onChange: (e: any) => { reset(); setDraft({ ...draft, [String(key)]: e.target.value }); } }))),
+        h('select', { className: 'cim-select', value: hours, disabled: busy, 'aria-label': '试验时长',
+          onChange: (e: any) => { reset(); setHours(Number(e.target.value)); } },
+          ...[1, 6, 24].map(n => h('option', { key: n, value: n }, n + ' 小时后恢复'))),
+        view.autoAvailable && h('label', null, h('input', { type: 'checkbox', checked: adaptive, disabled: busy,
+          onChange: (e: any) => { reset(); setAdaptive(e.target.checked); } }), '负反馈较多时允许阈值上调最多 0.05'),
+        view.token ? h(React.Fragment, null,
+          h('div', { role: 'status' },
+            `${layer === 'session' ? '此会话' : '本群'}试用 ${hours} 小时。今日剩余额度 ${view.remaining} 次。过去 ${view.scored} 次有评分的跳过中，${view.crossed} 次可跨过新阈值。实际发送仍受其他规则限制。`),
+          button('确认限时试用', 'apply', true))
+          : button('预览影响', 'preview'))));
+}
+
 export function PsycheStatusCard(props: {
   readonly sessionId: string;
   readonly detail: ClientSessionDetail | null;
@@ -411,6 +483,8 @@ export function PsycheStatusCard(props: {
   return h(
     'div',
     { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+    props.detail.binding?.conversationType === 'group' &&
+      h(GroupTrialPanel, { key: props.sessionId, sessionId: props.sessionId }),
     h(
       'div',
       { className: 'cim-card' },

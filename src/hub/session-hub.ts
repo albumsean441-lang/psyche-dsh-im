@@ -178,6 +178,7 @@ export class CompanionSessionHub {
 
   private attachedBridge: PsycheCompanionBridgeLike | null = null;
   private detachBridgeEvents: (() => void) | null = null;
+  private detachConnectionProbe: (() => void) | null = null;
   private detachOutboxTransport: (() => void) | null = null;
   private disposed = false;
 
@@ -258,6 +259,9 @@ export class CompanionSessionHub {
 
     this.detachBridge();
     this.attachedBridge = bridge;
+    this.detachConnectionProbe = bridge.registerImConnectionProbe?.(() =>
+      Array.from(this.transports.values()).some(t => t.getStatus().state === 'connected'),
+    ) ?? null;
 
     this.detachBridgeEvents = bridge.subscribeEvents((ev) => {
       if (!ev || typeof ev !== 'object') return;
@@ -271,6 +275,8 @@ export class CompanionSessionHub {
   }
 
   private detachBridge(): void {
+    this.detachConnectionProbe?.();
+    this.detachConnectionProbe = null;
     try {
       this.detachBridgeEvents?.();
     } catch {
@@ -1038,6 +1044,7 @@ export class CompanionSessionHub {
             text: '',
             directMentioned: true,
           });
+          bridge.noteSessionReset?.(newSessionId);
         } catch {
           // ignore bridge bind error
         }
@@ -1480,6 +1487,7 @@ export class CompanionSessionHub {
       }) ?? { ...entry, bubbles, status, errorText: failedReason };
 
     bridge?.settleDelivery({
+      deliveryMode: !wantExternalSend ? 'local' : effectiveDryRun ? 'dry_run' : 'external',
       planId: plan.planId,
       sessionId,
       chatId: binding?.chatId,

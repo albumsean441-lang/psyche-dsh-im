@@ -1,10 +1,16 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.0 开发预览版**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.1 开发预览版**。
 
 - **从 QQ 进入 DSH**　通过官方 WebSocket 连接接收私聊、群聊、引用和附件。支持扫码接入和手动填写机器人凭证，无需对外开放 QQ 回调端口。
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
 - **与 [PsycheCore](https://github.com/albumsean441-lang/psyche-core) 联动**　Core 负责群聊回复判断、记忆、情绪状态和分段规划。IM 负责渠道投递、插话中断、回执和主动消息队列（Outbox）的实际发送。接口见 [CompanionBridgeContract v1](https://github.com/albumsean441-lang/psyche-core/blob/main/docs/COMPANION_BRIDGE_CONTRACT_V1.md)。
+
+## 群聊插话试验
+
+搭配 PsycheCore 0.3.1，在 IM 工作台选择已绑定的群聊，打开右侧「群聊插话规则 → 查看与试调」。可以只对当前会话生效，也可以应用到整个群。设置插话阈值、每日上限和最短间隔，预览后选择试用 1、6 或 24 小时。随时可撤销，到期后恢复继承。会话试验优先，同群共用插话计数，UTC 零点重置。
+
+预览仅统计 Core 留有决策评分的跳过记录能否跨过新阈值。其他限制仍然生效，包括机器人仅响应 @ 的策略。试运行和本地显示不会计入真实 QQ 送达。自动调整默认关闭，需 Core 处于 `auto` 模式并在单次试验中另行选择。
 
 ## 安装与接入
 
@@ -41,7 +47,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.0.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.1.tgz` 安装本地构建包。
 
 ### 联调测试
 

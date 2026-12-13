@@ -138,6 +138,7 @@ export interface RichDeliveryPlan {
 }
 
 export interface DeliveryReceiptReport {
+  readonly deliveryMode?: 'external' | 'local' | 'dry_run';
   readonly planId?: string;
   readonly sessionId: string;
   readonly chatId?: string;
@@ -197,6 +198,9 @@ export interface PsycheCompanionBridgeLike {
     readonly nowIso?: string;
   }): RichDeliveryPlan;
   settleDelivery(report: DeliveryReceiptReport): void;
+  noteSessionReset?(sessionId: string): void;
+  registerImConnectionProbe?(probe: () => boolean): () => void;
+  manageGroupTrial?(sessionId: string, request: Record<string, unknown>): unknown;
   setOutboxTransport(
     transport: ((receipt: ProactiveOutboxEnvelope) => Promise<'sent' | 'waiting' | 'channel_ignored' | 'channel_gone'>) | null,
   ): () => void;

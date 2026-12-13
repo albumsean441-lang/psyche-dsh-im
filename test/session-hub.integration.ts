@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { createServer } from 'node:http';
+import { createCompanionImHttpHandler } from '../src/api/http-routes.ts';
 import { CompanionSessionHub } from '../src/hub/session-hub.ts';
 import { CompanionSseBus } from '../src/hub/sse-bus.ts';
 import { CompanionImStateStore } from '../src/state-store.ts';
@@ -188,6 +190,7 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
       allowProactive: true,
     });
     await hub.startBot('bot_1');
+    assert.equal(runtime.imTransportConnected, true);
 
     // Upload a sticker for inline [表情:开心] delivery
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
@@ -300,6 +303,32 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
     });
     const lastFollowup = followups[followups.length - 1];
     assert.equal(lastFollowup.sessionId, grpSession!.sessionId);
+    // Exercise the real HTTP handler and compiled Core bridge together.
+    const server = createServer(createCompanionImHttpHandler(hub));
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    try {
+      const { port } = server.address() as { port: number };
+      const request = async (action: string, data: Record<string, unknown> = {}) => {
+        const response = await fetch(`http://127.0.0.1:${port}/api/companion-im/session/group-trial`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: grpSession!.sessionId, layer: 'audience', action, ...data }),
+        });
+        return response.json() as Promise<any>;
+      };
+      assert.equal((await request('inspect', { sessionId: ownerSid })).ok, false);
+      const base = await request('inspect');
+      assert.equal(base.ok, true);
+      const draft = { rule: { threshold: 0.7, daily: 12, interval: 180 }, hours: 1 };
+      const preview = await request('preview', draft);
+      assert.ok(preview.result.token);
+      assert.equal((await request('apply', draft)).ok, false);
+      const trial = await request('apply', { ...draft, token: preview.result.token });
+      assert.deepEqual(trial.result.effective, draft.rule);
+      const undo = await request('rollback', { revision: trial.result.revision });
+      assert.deepEqual(undo.result.effective, base.result.effective);
+    } finally {
+      await new Promise<void>(done => server.close(() => done()));
+    }
     const textBlock = lastFollowup.message.content.find((b: any) => b.type === 'text');
     const imgBlock = lastFollowup.message.content.find((b: any) => b.type === 'image');
     assert.ok(textBlock?.text.includes('<dsh_im_source>{'), 'must emit canonical JSON dsh_im_source');
@@ -366,9 +395,16 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
     assert.equal(interruptedEntry.status, 'interrupted');
     const snap = bridge.getSessionSnapshot(ownerSid);
     assert.equal(snap.lastDeliveryReceipt?.outcomeCode, 'DELIVERED_INTERRUPTED');
+    assert.equal(snap.lastDeliveryReceipt?.deliveryMode, 'external');
+    await hub.deliverAssistantReply(ownerSid, 'local-only', { deliverToQq: false });
+    assert.equal(bridge.getSessionSnapshot(ownerSid).lastDeliveryReceipt?.deliveryMode, 'local');
+    store.updateSettings({ globalDryRun: true });
+    await hub.deliverAssistantReply(ownerSid, 'dry-run', { deliverToQq: true });
+    assert.equal(bridge.getSessionSnapshot(ownerSid).lastDeliveryReceipt?.deliveryMode, 'dry_run');
     await pacedHub.dispose();
   } finally {
     await hub.dispose();
+    assert.equal(runtime.imTransportConnected, null);
     await runtime.closeAsync();
     rmSync(dir, { recursive: true, force: true });
   }

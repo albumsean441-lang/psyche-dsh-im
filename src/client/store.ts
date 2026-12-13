@@ -465,6 +465,14 @@ class CompanionImClientStore {
     }
   }
 
+  async groupTrial(sessionId: string, payload: Record<string, unknown>) {
+    const res = await apiJson('/session/group-trial', {
+      method: 'POST', body: JSON.stringify({ ...payload, sessionId }),
+    });
+    if (!res?.ok) throw new Error(res?.error ?? '无法读取群聊规则');
+    return res.result;
+  }
+
   async sendMessage(payload: {
     sessionId: string;
     text?: string;
