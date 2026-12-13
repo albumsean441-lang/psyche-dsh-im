@@ -1,0 +1,322 @@
+/**
+ * Shared types for `dsh-companion-im` aligned with CompanionBridgeContract v1.
+ */
+
+export const COMPANION_BRIDGE_CONTRACT_VERSION = 1 as const;
+export const PSYCHE_COMPANION_SERVICE_KEY = 'psycheCompanion' as const;
+export const GLOBAL_BRIDGE_SYMBOL = Symbol.for('psyche.companion.bridge.v1');
+
+export type ImPlatformKind = 'qq_official' | 'onebot_v11' | 'local_im' | 'custom';
+
+export interface ChannelCapabilities {
+  readonly platform: ImPlatformKind;
+  readonly maxPassiveBubblesPrivate: number;
+  readonly maxPassiveBubblesGroup: number;
+  readonly passiveWindowPrivateMs: number;
+  readonly passiveWindowGroupMs: number;
+  readonly supportsMarkdown: boolean;
+  readonly supportsImage: boolean;
+  readonly supportsVoiceSilk: boolean;
+  readonly supportsVoiceAudio: boolean;
+  readonly supportsFile: boolean;
+  readonly supportsProactive: boolean;
+  readonly supportsNonMentionGroup: boolean;
+  readonly supportsTypingIndicator: boolean;
+  readonly supportsQuoteReply: boolean;
+}
+
+export const QQ_OFFICIAL_CAPABILITIES: ChannelCapabilities = Object.freeze({
+  platform: 'qq_official',
+  maxPassiveBubblesPrivate: 4,
+  maxPassiveBubblesGroup: 5,
+  passiveWindowPrivateMs: 60 * 60_000,
+  passiveWindowGroupMs: 5 * 60_000,
+  supportsMarkdown: true,
+  supportsImage: true,
+  supportsVoiceSilk: true,
+  supportsVoiceAudio: false,
+  supportsFile: true,
+  supportsProactive: true,
+  supportsNonMentionGroup: false,
+  supportsTypingIndicator: true,
+  supportsQuoteReply: true,
+});
+
+export interface InboundMediaAttachment {
+  readonly kind: 'image' | 'audio' | 'video' | 'file';
+  readonly fileName?: string;
+  readonly mimeType?: string;
+  readonly sizeBytes?: number;
+  readonly localPath?: string;
+  readonly url?: string;
+  readonly asrText?: string;
+}
+
+export interface CompanionInboundEnvelope {
+  readonly platform: ImPlatformKind;
+  readonly botId: string;
+  readonly chatId: string;
+  readonly conversationType: 'direct' | 'group';
+  readonly senderId: string;
+  readonly senderName?: string;
+  readonly conversationTitle?: string;
+  readonly messageId?: string;
+  readonly text: string;
+  readonly directMentioned: boolean;
+  readonly mentionsOtherOnly?: boolean;
+  readonly isOwner?: boolean;
+  readonly isThirdPartyBot?: boolean;
+  readonly replyToMessageId?: string;
+  readonly replyToText?: string;
+  readonly attachments?: readonly InboundMediaAttachment[];
+  readonly receivedAtIso?: string;
+}
+
+export type OutboundSegment =
+  | {
+      readonly kind: 'text';
+      readonly index: number;
+      readonly text: string;
+      readonly delayMs: number;
+      readonly quoteMessageId?: string | null;
+    }
+  | {
+      readonly kind: 'image';
+      readonly index: number;
+      readonly localPath?: string;
+      readonly url?: string;
+      readonly mimeType?: string;
+      readonly alt?: string;
+      readonly delayMs: number;
+    }
+  | {
+      readonly kind: 'sticker';
+      readonly index: number;
+      readonly stickerId?: string;
+      readonly tag: string;
+      readonly localPath?: string;
+      readonly url?: string;
+      readonly delayMs: number;
+    }
+  | {
+      readonly kind: 'voice';
+      readonly index: number;
+      readonly text: string;
+      readonly localPath?: string;
+      readonly audioBase64?: string;
+      readonly mimeType?: string;
+      readonly voiceId?: string;
+      readonly emotion?: string;
+      readonly delayMs: number;
+    }
+  | {
+      readonly kind: 'file';
+      readonly index: number;
+      readonly localPath: string;
+      readonly fileName?: string;
+      readonly mimeType?: string;
+      readonly delayMs: number;
+    };
+
+export interface RichDeliveryPlan {
+  readonly contractVersion: 1;
+  readonly planId: string;
+  readonly sessionId: string;
+  readonly roleId: string;
+  readonly audienceId: string;
+  readonly fieldType: 'public_group' | 'private_dm' | 'session_isolated';
+  readonly sanitizedText: string;
+  readonly segments: readonly OutboundSegment[];
+  readonly totalDelayMs: number;
+  readonly pacingFactor: number;
+  readonly cappedByChannelBudget: boolean;
+  readonly originalSegmentCount: number;
+  readonly energy: number;
+  readonly sleepState: 'awake' | 'sleeping' | 'paused_wake';
+  readonly moodDesc: string;
+  readonly createdAtIso: string;
+}
+
+export interface DeliveryReceiptReport {
+  readonly planId?: string;
+  readonly sessionId: string;
+  readonly chatId?: string;
+  readonly deliveredCount: number;
+  readonly totalCount: number;
+  readonly interrupted: boolean;
+  readonly outcomeCode: string;
+  readonly providerMessageIds?: readonly string[];
+  readonly failedReason?: string | null;
+  readonly settledAtIso?: string;
+}
+
+export interface ProactiveOutboxEnvelope {
+  readonly messageId: string;
+  readonly roleId: string;
+  readonly audienceId: string;
+  readonly targetSessionId: string | null;
+  readonly producerKind: string;
+  readonly text: string;
+  readonly metadataJson: string;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly followupTopic: string | null;
+}
+
+export interface PsycheCompanionBridgeLike {
+  readonly contractVersion: 1;
+  readonly pluginVersion: string;
+  ensureImScopeBound(sessionId: string, envelope: CompanionInboundEnvelope, nowIso?: string): any;
+  evaluateInbound(params: {
+    readonly sessionId: string;
+    readonly envelope: CompanionInboundEnvelope;
+    readonly recentTurns?: readonly string[];
+    readonly nowIso?: string;
+  }): Promise<{
+    readonly shouldEnter: boolean;
+    readonly skipReason: string | null;
+    readonly fieldType: 'public_group' | 'private_dm' | 'session_isolated';
+    readonly directMentioned: boolean;
+    readonly harassmentVerdict: string;
+    readonly willingnessScore: number | null;
+    readonly decisionBackend: string | null;
+    readonly debouncePolicy: {
+      readonly enabled: boolean;
+      readonly minMs: number;
+      readonly maxMs: number;
+      readonly totalCeilingMs: number;
+      readonly maxMergedChars: number;
+    };
+  }>;
+  planOutbound(params: {
+    readonly sessionId: string;
+    readonly rawText: string;
+    readonly exitIntentActive?: boolean;
+    readonly hasExecutionReceipt?: boolean;
+    readonly capabilities?: Partial<ChannelCapabilities>;
+    readonly nowIso?: string;
+  }): RichDeliveryPlan;
+  settleDelivery(report: DeliveryReceiptReport): void;
+  setOutboxTransport(
+    transport: ((receipt: ProactiveOutboxEnvelope) => Promise<'sent' | 'waiting' | 'channel_ignored' | 'channel_gone'>) | null,
+  ): () => void;
+  flushOutbox(): Promise<number>;
+  enqueueProactiveTest(params: {
+    readonly roleId?: string;
+    readonly audienceId: string;
+    readonly targetSessionId?: string | null;
+    readonly text: string;
+    readonly producerKind?: string;
+  }): ProactiveOutboxEnvelope;
+  withdrawOutbox(messageId: string): boolean;
+  getSessionSnapshot(sessionId: string, nowIso?: string): any;
+  subscribeEvents(listener: (event: any) => void): () => void;
+  listSessions(): readonly {
+    readonly sessionId: string;
+    readonly roleId: string;
+    readonly audienceId: string;
+    readonly lastActiveAt: string;
+  }[];
+}
+
+export interface ImBotRecord {
+  readonly botId: string;
+  readonly name: string;
+  readonly platform: ImPlatformKind;
+  readonly enabled: boolean;
+  readonly dryRun: boolean;
+  readonly appId: string;
+  /** Stored only on disk, NEVER returned verbatim to frontend responses. */
+  readonly appSecret: string;
+  readonly ownerOpenid: string;
+  readonly groupPolicy: 'mention_only' | 'allow_interject';
+  readonly markdownEnabled: boolean;
+  readonly allowProactive: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PublicImBotRecord extends Omit<ImBotRecord, 'appSecret'> {
+  readonly appSecretSet: boolean;
+  readonly connectionState: 'idle' | 'connecting' | 'connected' | 'error';
+  readonly lastError: string | null;
+  readonly lastConnectedAt: string | null;
+  readonly nonMentionGroupObserved: boolean;
+}
+
+export interface ImBindingRecord {
+  readonly bindingKey: string; // `${botId}:${conversationType}:${chatId}`
+  readonly botId: string;
+  readonly platform: ImPlatformKind;
+  readonly conversationType: 'direct' | 'group';
+  readonly chatId: string;
+  readonly sessionId: string;
+  readonly title: string;
+  readonly syncEnabled: boolean;
+  readonly dryRun: boolean;
+  readonly presetId: string;
+  readonly nonMentionObserved: boolean;
+  readonly lastPassiveMsgId: string | null;
+  readonly lastPassiveMsgAt: number | null;
+  readonly lastPassiveUsedCount: number;
+  readonly lastMessageAt: string | null;
+  readonly unreadCount: number;
+}
+
+export interface AliasRecord {
+  readonly key: string; // `${platform}:${externalId}`
+  readonly platform: ImPlatformKind;
+  readonly externalId: string;
+  readonly nickname: string;
+  readonly note: string;
+  readonly isOwner: boolean;
+  readonly updatedAt: string;
+}
+
+export interface StickerRecord {
+  readonly stickerId: string;
+  readonly tag: string;
+  readonly fileName: string;
+  readonly localPath: string;
+  readonly mimeType: string;
+  readonly createdAt: string;
+}
+
+export interface TimelineBubble {
+  readonly kind: 'text' | 'image' | 'sticker' | 'voice' | 'file';
+  readonly text?: string;
+  readonly tag?: string;
+  readonly assetUrl?: string;
+  readonly fileName?: string;
+  readonly mimeType?: string;
+  readonly delayMs?: number;
+  readonly delivered?: boolean;
+  readonly providerMessageId?: string;
+}
+
+export interface ImTimelineEntry {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly bindingKey: string | null;
+  readonly direction: 'inbound' | 'outbound' | 'system';
+  readonly source: 'qq_official' | 'onebot_v11' | 'dsh_web' | 'proactive_outbox' | 'local_debug';
+  readonly senderId: string;
+  readonly senderName: string;
+  readonly conversationType: 'direct' | 'group';
+  readonly directMentioned?: boolean;
+  readonly text: string;
+  readonly bubbles: readonly TimelineBubble[];
+  readonly status: 'pending' | 'sent' | 'interrupted' | 'skipped' | 'dry_run' | 'failed';
+  readonly skipReason?: string | null;
+  readonly errorText?: string | null;
+  readonly planId?: string | null;
+  readonly moodDesc?: string | null;
+  readonly createdAt: string;
+}
+
+export interface CompanionImPluginConfig {
+  readonly dataDir: string;
+  readonly workspaceDir: string;
+  readonly ownerPresetId: string;
+  readonly socialPresetId: string;
+}

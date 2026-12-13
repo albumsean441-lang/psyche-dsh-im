@@ -1,0 +1,53 @@
+# DSH Companion IM Bundle Patch (compatible with @deepseek-ai/dsh 0.2.x + psyche-core)
+#
+# Mounts `dsh-companion-im` alongside two security-isolated Agent Presets that
+# inherit `psyche-core` Frozen L0, 9 static tools, and cold-cache compaction cleanly
+# (without mounting conflicting `dsh-persona complete: true` or duplicate compaction):
+#   1. `companion-owner-private`: Owner DM with full local tools
+#   2. `companion-social`: Group chats & non-owner DMs with ZERO local shell/fs/web tools
+
+- insert:
+    - id: dsh-companion-im
+      name: dsh-companion-im
+      config:
+        dataDir: !!js dshHomePath('companion-im')
+        workspaceDir: !!js dshHomePath('companion-im/workspace')
+        ownerPresetId: companion-owner-private
+        socialPresetId: companion-social
+    - id: preset-companion-owner-private
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: companion-owner-private
+        name: Companion · 主人私聊
+        description: 陪伴 IM 主人私聊专用：继承 psyche-core 冻结 L0 与记忆工具 + 完整本机工具
+        order: 65
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+    - id: preset-companion-social
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: companion-social
+        name: Companion · 群聊与社交
+        description: 陪伴 IM 群聊及非主人私聊专用：继承 psyche-core 认知与记忆，零本机 Shell/文件工具
+        order: 66
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'

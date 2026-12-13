@@ -1,0 +1,835 @@
+/**
+ * Rich interactive React components for `dsh-companion-im` (zero external UI dependencies).
+ * Shared across the session-window right-sidebar IM pane and the full-page IM workbench.
+ */
+
+import * as React from 'react';
+import {
+  imStore,
+  type ClientAlias,
+  type ClientBinding,
+  type ClientBot,
+  type ClientQrSession,
+  type ClientSessionDetail,
+  type ClientSticker,
+  type ClientTimelineEntry,
+} from './store.ts';
+
+const h = React.createElement;
+
+export function useImStore() {
+  return React.useSyncExternalStore(
+    imStore.subscribe,
+    imStore.getSnapshot,
+    imStore.getSnapshot,
+  );
+}
+
+export function CompanionImIcon(props: { size?: number; active?: boolean }) {
+  const size = props.size ?? 18;
+  return h(
+    'svg',
+    {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.9,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': true,
+    },
+    h('path', {
+      d: 'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z',
+    }),
+    h('circle', { cx: '9.5', cy: '11.5', r: '0.9', fill: 'currentColor' }),
+    h('circle', { cx: '14.5', cy: '11.5', r: '0.9', fill: 'currentColor' }),
+  );
+}
+
+function formatTime(iso?: string | null): string {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  } catch {
+    return '';
+  }
+}
+
+function statusBadge(entry: ClientTimelineEntry) {
+  if (entry.source === 'proactive_outbox') {
+    return h('span', { className: 'cim-tag purple' }, '主动搭话');
+  }
+  if (entry.status === 'skipped') {
+    return h('span', { className: 'cim-tag' }, `已静默(${entry.skipReason ?? '门控'})`);
+  }
+  if (entry.status === 'interrupted') {
+    return h('span', { className: 'cim-tag warn' }, '插话截断');
+  }
+  if (entry.status === 'dry_run') {
+    return h('span', { className: 'cim-tag info' }, '试运行');
+  }
+  if (entry.status === 'failed') {
+    return h('span', { className: 'cim-tag err', title: entry.errorText ?? '' }, '发送失败');
+  }
+  if (entry.status === 'pending') {
+    return h('span', { className: 'cim-tag info' }, '分条发送中…');
+  }
+  if (entry.source === 'dsh_web') {
+    return h('span', { className: 'cim-tag' }, 'DSH');
+  }
+  return null;
+}
+
+export function TimelineBubbleList(props: {
+  readonly timeline: readonly ClientTimelineEntry[];
+  readonly emptyHint?: string;
+}) {
+  const endRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+  }, [props.timeline.length]);
+
+  if (!props.timeline.length) {
+    return h(
+      'div',
+      { className: 'cim-chat-stream', style: { justifyContent: 'center', alignItems: 'center', opacity: 0.72 } },
+      h('div', { style: { textAlign: 'center', maxWidth: 260, fontSize: 12.5 } }, props.emptyHint ?? '还没有消息记录。在下方发送消息或等待 QQ 入站即可实时看到气泡流。'),
+    );
+  }
+
+  return h(
+    'div',
+    { className: 'cim-chat-stream' },
+    props.timeline.map((entry) => {
+      const rowCls = [
+        'cim-msg-row',
+        entry.direction === 'outbound' ? 'outbound' : 'inbound',
+        entry.source === 'proactive_outbox' ? 'proactive' : '',
+        entry.status === 'skipped' ? 'skipped' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const avatarChar = (entry.senderName || (entry.direction === 'outbound' ? '伴' : '友')).slice(0, 1);
+
+      return h(
+        'div',
+        { key: entry.id, className: rowCls },
+        h('div', { className: 'cim-avatar', title: entry.senderName }, avatarChar),
+        h(
+          'div',
+          { className: 'cim-msg-col' },
+          h(
+            'div',
+            { className: 'cim-msg-meta' },
+            h('span', null, entry.senderName),
+            h('span', null, formatTime(entry.createdAt)),
+            entry.moodDesc ? h('span', { className: 'cim-tag' }, entry.moodDesc) : null,
+            statusBadge(entry),
+          ),
+          entry.bubbles.map((b, idx) => {
+            if (b.kind === 'image' || b.kind === 'sticker') {
+              return h(
+                'div',
+                { key: idx, className: 'cim-bubble', style: { padding: 6 } },
+                b.assetUrl
+                  ? h('img', {
+                      className: 'cim-bubble-img',
+                      src: b.assetUrl,
+                      alt: b.tag ?? b.text ?? '图片',
+                    })
+                  : h('span', null, b.kind === 'sticker' ? `[表情:${b.tag ?? ''}]` : '[图片]'),
+                b.tag ? h('div', { className: 'cim-muted-text', style: { marginTop: 3 } }, `#${b.tag}`) : null,
+              );
+            }
+            if (b.kind === 'voice') {
+              return h(
+                'div',
+                { key: idx, className: 'cim-bubble cim-bubble-voice' },
+                h('span', null, '🎙️'),
+                b.assetUrl
+                  ? h('audio', { controls: true, src: b.assetUrl, style: { height: 28, maxWidth: 180 } })
+                  : h('span', null, b.text || '[语音消息]'),
+              );
+            }
+            if (b.kind === 'file') {
+              return h(
+                'div',
+                { key: idx, className: 'cim-bubble' },
+                b.assetUrl
+                  ? h('a', { href: b.assetUrl, target: '_blank', rel: 'noreferrer', style: { color: '#38bdf8' } }, `📎 ${b.fileName ?? '文件'}`)
+                  : `📎 ${b.fileName ?? '文件'}`,
+              );
+            }
+            return h(
+              'div',
+              {
+                key: idx,
+                className: 'cim-bubble',
+                style: b.delivered === false ? { opacity: 0.65 } : undefined,
+              },
+              b.text ?? '',
+            );
+          }),
+          entry.errorText
+            ? h('div', { style: { fontSize: 11, color: '#f87171' } }, `错误：${entry.errorText}`)
+            : null,
+        ),
+      );
+    }),
+    h('div', { ref: endRef }),
+  );
+}
+
+export function ImComposerBar(props: {
+  readonly sessionId: string;
+  readonly binding: ClientBinding | null;
+  readonly stickers: readonly ClientSticker[];
+  readonly onSent?: () => void;
+}) {
+  const [text, setText] = React.useState('');
+  const [mode, setMode] = React.useState<'to_agent' | 'direct_qq' | 'simulate_inbound'>('to_agent');
+  const [deliverToQq, setDeliverToQq] = React.useState(Boolean(props.binding?.syncEnabled));
+  const [showStickers, setShowStickers] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    setDeliverToQq(Boolean(props.binding?.syncEnabled));
+  }, [props.binding?.bindingKey, props.binding?.syncEnabled]);
+
+  const doSend = async (extra?: { stickerId?: string; imageBase64?: string; imageName?: string }) => {
+    if (sending) return;
+    if (!text.trim() && !extra?.stickerId && !extra?.imageBase64) return;
+    setSending(true);
+    setNotice(null);
+    try {
+      const res = await imStore.sendMessage({
+        sessionId: props.sessionId,
+        text: text.trim() || undefined,
+        mode,
+        deliverToQq,
+        ...extra,
+      });
+      if (res.ok) {
+        setText('');
+        setShowStickers(false);
+        if (res.error) setNotice(res.error);
+        props.onSent?.();
+      } else {
+        setNotice(res.error ?? '发送失败');
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleImagePick = (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (dataUrl) {
+        void doSend({ imageBase64: dataUrl, imageName: file.name });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return h(
+    'div',
+    { className: 'cim-composer' },
+    showStickers
+      ? h(
+          'div',
+          { className: 'cim-card', style: { padding: 8, maxHeight: 150, overflowY: 'auto' } },
+          props.stickers.length === 0
+            ? h('div', { className: 'cim-muted-text' }, '表情库为空，请在「伴侣 IM 工作台 → 表情包库」上传常用表情。')
+            : h(
+                'div',
+                { className: 'cim-sticker-grid' },
+                props.stickers.map((stk) =>
+                  h(
+                    'button',
+                    {
+                      key: stk.stickerId,
+                      type: 'button',
+                      className: 'cim-sticker-tile',
+                      onClick: () => void doSend({ stickerId: stk.stickerId }),
+                      title: `发送表情 #${stk.tag}`,
+                    },
+                    h('img', { src: stk.assetUrl, alt: stk.tag }),
+                    h('span', { style: { fontSize: 10.5 } }, stk.tag),
+                  ),
+                ),
+              ),
+        )
+      : null,
+    h(
+      'div',
+      { className: 'cim-composer-tools' },
+      h(
+        'div',
+        { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+        h(
+          'select',
+          {
+            className: 'cim-select',
+            value: mode,
+            onChange: (e: any) => setMode(e.target.value),
+            style: { padding: '3px 7px', fontSize: 11.5 },
+          },
+          h('option', { value: 'to_agent' }, '发给 AI (联动对话)'),
+          props.binding ? h('option', { value: 'direct_qq' }, '人工直发 QQ') : null,
+          h('option', { value: 'simulate_inbound' }, '模拟 QQ 入站测试'),
+        ),
+        props.binding && mode === 'to_agent'
+          ? h(
+              'label',
+              { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: deliverToQq,
+                onChange: (e: any) => setDeliverToQq(Boolean(e.target.checked)),
+              }),
+              'AI 回复同步到 QQ',
+            )
+          : null,
+      ),
+      h(
+        'div',
+        { style: { display: 'flex', gap: 5 } },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'cim-btn sm',
+            onClick: () => setShowStickers((v) => !v),
+          },
+          '😊 表情',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'cim-btn sm',
+            onClick: () => fileInputRef.current?.click(),
+          },
+          '🖼️ 发图',
+        ),
+        h('input', {
+          ref: fileInputRef,
+          type: 'file',
+          accept: 'image/*',
+          style: { display: 'none' },
+          onChange: handleImagePick,
+        }),
+      ),
+    ),
+    h(
+      'div',
+      { className: 'cim-composer-row' },
+      h('textarea', {
+        className: 'cim-textarea',
+        rows: 2,
+        placeholder:
+          mode === 'direct_qq'
+            ? '以人工身份直接发到 QQ（不唤醒 AI）…'
+            : mode === 'simulate_inbound'
+              ? '模拟一条 QQ 消息走防抖与门控流程…'
+              : '直接在这里和伴侣聊天（Enter 发送，Shift+Enter 换行）…',
+        value: text,
+        onChange: (e: any) => setText(e.target.value),
+        onKeyDown: (e: any) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            void doSend();
+          }
+        },
+      }),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'cim-btn primary',
+          disabled: sending || !text.trim(),
+          onClick: () => void doSend(),
+        },
+        sending ? '发送中' : '发送',
+      ),
+    ),
+    notice ? h('div', { className: 'cim-muted-text', style: { color: '#fbbf24' } }, notice) : null,
+  );
+}
+
+export function PsycheStatusCard(props: {
+  readonly sessionId: string;
+  readonly detail: ClientSessionDetail | null;
+}) {
+  const snap = props.detail?.companionSnapshot;
+  const [outboxText, setOutboxText] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+
+  if (!props.detail?.bridgeConnected || !snap) {
+    return h(
+      'div',
+      { className: 'cim-card' },
+      h('div', { className: 'cim-card-title' }, 'psyche-core 状态', h('span', { className: 'cim-tag warn' }, '待连接')),
+      h(
+        'div',
+        { className: 'cim-muted-text' },
+        '未检测到运行中的 dsh-companion-lab 桥接服务。启用 dsh-companion-lab 后将自动实时同步情绪、精力、关系锁与主动 Outbox。',
+      ),
+    );
+  }
+
+  const life = snap.lifeState ?? {};
+  const rel = snap.relationshipLock ?? {};
+  const pendingOutbox: any[] = Array.isArray(snap.pendingOutbox) ? snap.pendingOutbox : [];
+  const lastCue = snap.lastTurnCue;
+  const energyPct = Math.max(0, Math.min(100, Math.round(Number(life.energy ?? 0))));
+
+  const handleSendOutbox = async () => {
+    if (!outboxText.trim() || busy) return;
+    setBusy(true);
+    try {
+      await imStore.enqueueOutbox({ sessionId: props.sessionId, text: outboxText.trim(), flushNow: true });
+      setOutboxText('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return h(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+    h(
+      'div',
+      { className: 'cim-card' },
+      h(
+        'div',
+        { className: 'cim-card-title' },
+        h('span', null, `生命态 · ${snap.roleName ?? snap.roleId}`),
+        h(
+          'span',
+          { className: life.sleepState === 'awake' ? 'cim-tag ok' : 'cim-tag purple' },
+          life.sleepState === 'awake' ? '清醒' : life.sleepState === 'sleeping' ? '睡眠中' : '浅醒',
+        ),
+      ),
+      h(
+        'div',
+        { style: { display: 'flex', justifyContent: 'space-between', fontSize: 12 } },
+        h('span', null, `心情：${life.moodDesc ?? '平静'}`),
+        h('span', null, `精力 ${energyPct}%`),
+      ),
+      h('div', { className: 'cim-meter' }, h('div', { className: 'cim-meter-fill', style: { width: `${energyPct}%` } })),
+      h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, fontSize: 11.5 } },
+        h('span', { className: 'cim-muted-text' }, `喜 ${Number(life.joy ?? 0).toFixed(2)} / 怒 ${Number(life.anger ?? 0).toFixed(2)}`),
+        h('span', { className: 'cim-muted-text' }, `哀 ${Number(life.sorrow ?? 0).toFixed(2)} / 惧 ${Number(life.fear ?? 0).toFixed(2)}`),
+        h('span', { className: 'cim-muted-text' }, `关系：${rel.roleRelation ?? '未锁定'}`),
+        h('span', { className: 'cim-muted-text' }, `称呼：${rel.preferredAddress ?? '默认'}`),
+      ),
+      lastCue
+        ? h(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' } },
+            h('span', { className: 'cim-muted-text' }, `上轮记忆 Cue (#${lastCue.turnNo}):`),
+            lastCue.cueHandles?.length
+              ? lastCue.cueHandles.slice(0, 4).map((ch: string, i: number) =>
+                  h('span', { key: i, className: 'cim-tag info' }, ch),
+                )
+              : h('span', { className: 'cim-tag' }, lastCue.l3Emitted ? '已注入 L3' : '无额外注入'),
+          )
+        : null,
+    ),
+    h(
+      'div',
+      { className: 'cim-card' },
+      h(
+        'div',
+        { className: 'cim-card-title' },
+        h('span', null, `主动搭话 Outbox (${pendingOutbox.length})`),
+        h(
+          'button',
+          { type: 'button', className: 'cim-btn sm', onClick: () => void imStore.flushOutbox(props.sessionId) },
+          '立即刷新投递',
+        ),
+      ),
+      pendingOutbox.length > 0
+        ? pendingOutbox.map((item) =>
+            h(
+              'div',
+              {
+                key: item.messageId,
+                style: {
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 12,
+                  padding: '6px 8px',
+                  borderRadius: 6,
+                  background: 'rgba(168, 85, 247, 0.08)',
+                },
+              },
+              h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' } }, item.text),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'cim-btn sm danger',
+                  onClick: () => void imStore.withdrawOutbox(item.messageId, props.sessionId),
+                },
+                '撤回',
+              ),
+            ),
+          )
+        : h('div', { className: 'cim-muted-text' }, '暂无待投递的主动搭话消息。'),
+      h(
+        'div',
+        { style: { display: 'flex', gap: 6 } },
+        h('input', {
+          className: 'cim-input',
+          style: { flex: 1 },
+          placeholder: '测试立即入队并投递一条主动搭话…',
+          value: outboxText,
+          onChange: (e: any) => setOutboxText(e.target.value),
+        }),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'cim-btn sm primary',
+            disabled: busy || !outboxText.trim(),
+            onClick: () => void handleSendOutbox(),
+          },
+          '触发',
+        ),
+      ),
+    ),
+  );
+}
+
+export function QrAndBotPanel(props: {
+  readonly bots: readonly ClientBot[];
+  readonly qrSession: ClientQrSession | null;
+}) {
+  const [name, setName] = React.useState('QQ 官方伴侣机器人');
+  const [appId, setAppId] = React.useState('');
+  const [appSecret, setAppSecret] = React.useState('');
+  const [ownerOpenid, setOwnerOpenid] = React.useState('');
+  const [groupPolicy, setGroupPolicy] = React.useState<'allow_interject' | 'mention_only'>('allow_interject');
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState<string | null>(null);
+
+  const handleSaveManual = async () => {
+    if (!appId.trim() || !appSecret.trim()) {
+      setMsg('请填写 QQ 官方机器人 AppID 和 AppSecret');
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await imStore.saveBot({
+        name,
+        platform: 'qq_official',
+        appId: appId.trim(),
+        appSecret: appSecret.trim(),
+        ownerOpenid: ownerOpenid.trim(),
+        groupPolicy,
+        enabled: true,
+      });
+      if (res.ok) {
+        setAppId('');
+        setAppSecret('');
+        setMsg('机器人凭证已保存到服务器的 state.json。请限制文件访问权限，然后点击「启动连接」。');
+      } else {
+        setMsg(res.error ?? '保存失败');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const qr = props.qrSession;
+
+  return h(
+    'div',
+    { style: { display: 'flex', flexDirection: 'column', gap: 16 } },
+    h(
+      'div',
+      { className: 'cim-card' },
+      h(
+        'div',
+        { className: 'cim-card-title' },
+        h('span', null, '方式一：手机 QQ 扫码一键创建并接入腾讯官方机器人（推荐）'),
+        h('span', { className: 'cim-tag ok' }, '免公网 IP · WebSocket'),
+      ),
+      h(
+        'div',
+        { className: 'cim-muted-text' },
+        '使用官方 @tencent-connect/qqbot-connector 协议：手机 QQ 扫码确认后自动获取 AppID 与 AppSecret，直接启动官方 WebSocket 长连接，无需域名、无需 HTTPS 证书。',
+      ),
+      h(
+        'div',
+        { className: 'cim-qr-box' },
+        qr && qr.qrDataUrl && (qr.status === 'waiting_scan' || qr.status === 'scanned')
+          ? h('img', { src: qr.qrDataUrl, alt: '手机 QQ 扫码接入机器人' })
+          : null,
+        h(
+          'div',
+          { style: { fontSize: 12.5, fontWeight: 500 } },
+          !qr
+            ? '点击下方按钮生成专属绑定二维码'
+            : qr.status === 'starting'
+              ? '正在向腾讯开放平台申请二维码…'
+              : qr.status === 'waiting_scan'
+                ? '请用手机 QQ 扫描上方二维码完成创建/授权'
+                : qr.status === 'scanned'
+                  ? '已扫码，请在手机 QQ 上点击确认…'
+                  : qr.status === 'success'
+                    ? `接入成功！AppID: ${qr.appId ?? ''}，已自动启动连接`
+                    : qr.status === 'cancelled'
+                      ? '已取消扫码'
+                      : `扫码失败：${qr.error ?? '请重试'}`,
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 8 } },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'cim-btn primary',
+              onClick: () => void imStore.startQrLogin(),
+            },
+            qr && qr.status === 'waiting_scan' ? '刷新二维码' : '生成手机 QQ 扫码二维码',
+          ),
+          qr && (qr.status === 'starting' || qr.status === 'waiting_scan' || qr.status === 'scanned')
+            ? h(
+                'button',
+                { type: 'button', className: 'cim-btn', onClick: () => void imStore.cancelQrLogin() },
+                '取消',
+              )
+            : null,
+        ),
+      ),
+    ),
+    h(
+      'div',
+      { className: 'cim-card' },
+      h('div', { className: 'cim-card-title' }, '方式二：手动填写 QQ 开放平台 AppID / AppSecret'),
+      h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 } },
+        h('input', { className: 'cim-input', placeholder: '机器人名称', value: name, onChange: (e: any) => setName(e.target.value) }),
+        h('input', { className: 'cim-input', placeholder: 'AppID (如 102xxxxxx)', value: appId, onChange: (e: any) => setAppId(e.target.value) }),
+        h('input', { className: 'cim-input', type: 'password', placeholder: 'AppSecret（在 DSH 服务器上明文保存）', value: appSecret, onChange: (e: any) => setAppSecret(e.target.value) }),
+        h('input', { className: 'cim-input', placeholder: '主人 OpenID（仅填写可信用户）', value: ownerOpenid, onChange: (e: any) => setOwnerOpenid(e.target.value) }),
+        ownerOpenid.trim() === '*' ? h('div', { className: 'cim-tag warn' }, '警告：* 会向所有私聊用户开放终端和文件工具。') : null,
+      ),
+      h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' } },
+        h(
+          'select',
+          { className: 'cim-select', value: groupPolicy, onChange: (e: any) => setGroupPolicy(e.target.value) },
+          h('option', { value: 'allow_interject' }, '群聊策略：允许非 @ 静默旁听 + psyche-core 意愿插话'),
+          h('option', { value: 'mention_only' }, '群聊策略：仅响应 @机器人 消息'),
+        ),
+        h(
+          'button',
+          { type: 'button', className: 'cim-btn primary', disabled: busy, onClick: () => void handleSaveManual() },
+          '保存机器人配置',
+        ),
+      ),
+      msg ? h('div', { className: 'cim-muted-text', style: { color: '#38bdf8' } }, msg) : null,
+    ),
+    h(
+      'div',
+      { className: 'cim-card' },
+      h('div', { className: 'cim-card-title' }, `已配置机器人 (${props.bots.length})`),
+      props.bots.length === 0
+        ? h('div', { className: 'cim-muted-text' }, '暂无机器人，请先扫码或手动添加。')
+        : props.bots.map((bot) =>
+            h(
+              'div',
+              {
+                key: bot.botId,
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid var(--dsw-alias-border-subtle, rgba(130,145,175,0.2))',
+                  flexWrap: 'wrap',
+                },
+              },
+              h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13 } },
+                  h('span', { className: `cim-dot ${bot.connectionState === 'connected' ? 'online' : bot.connectionState}` }),
+                  bot.name,
+                  h('span', { className: 'cim-tag info' }, `AppID: ${bot.appId || '未填'}`),
+                  bot.dryRun ? h('span', { className: 'cim-tag warn' }, '试运行') : null,
+                  bot.nonMentionGroupObserved ? h('span', { className: 'cim-tag ok' }, '已支持群非 @ 监听') : null,
+                ),
+                h(
+                  'div',
+                  { className: 'cim-muted-text' },
+                  `状态：${bot.connectionState} · 密钥：${bot.appSecretSet ? '已保存在服务器' : '缺失'} · 主动搭话：${bot.allowProactive ? '开' : '关'}${bot.lastError ? ` · 错误：${bot.lastError}` : ''}`,
+                ),
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                bot.connectionState === 'connected'
+                  ? h('button', { type: 'button', className: 'cim-btn sm', onClick: () => void imStore.stopBot(bot.botId) }, '断开')
+                  : h('button', { type: 'button', className: 'cim-btn sm primary', onClick: () => void imStore.startBot(bot.botId) }, '启动连接'),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'cim-btn sm',
+                    onClick: () => void imStore.saveBot({ botId: bot.botId, dryRun: !bot.dryRun }),
+                  },
+                  bot.dryRun ? '退出试运行' : '切换试运行',
+                ),
+                h(
+                  'button',
+                  { type: 'button', className: 'cim-btn sm danger', onClick: () => void imStore.deleteBot(bot.botId) },
+                  '删除',
+                ),
+              ),
+            ),
+          ),
+    ),
+  );
+}
+
+export function AliasesAndStickersPanel(props: {
+  readonly aliases: readonly ClientAlias[];
+  readonly stickers: readonly ClientSticker[];
+}) {
+  const [extId, setExtId] = React.useState('');
+  const [nickname, setNickname] = React.useState('');
+  const [isOwner, setIsOwner] = React.useState(false);
+  const [stkTag, setStkTag] = React.useState('');
+  const stkFileRef = React.useRef<HTMLInputElement | null>(null);
+
+  const handleAddAlias = async () => {
+    if (!extId.trim() || !nickname.trim()) return;
+    await imStore.saveAlias({
+      platform: 'qq_official',
+      externalId: extId.trim(),
+      nickname: nickname.trim(),
+      isOwner,
+    });
+    setExtId('');
+    setNickname('');
+    setIsOwner(false);
+  };
+
+  const handleUploadSticker = (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    const tag = stkTag.trim() || file.name.replace(/\.[^.]+$/, '');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataBase64 = typeof reader.result === 'string' ? reader.result : '';
+      if (dataBase64) {
+        void imStore.uploadSticker({ tag, dataBase64, fileName: file.name }).then(() => setStkTag(''));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return h(
+    'div',
+    { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 } },
+    h(
+      'div',
+      { className: 'cim-card' },
+      h('div', { className: 'cim-card-title' }, 'OpenID 昵称与主人映射库'),
+      h(
+        'div',
+        { className: 'cim-muted-text' },
+        '腾讯官方 QQ 机器人使用加密 OpenID 标识用户。在此为常见 OpenID 绑定真实昵称或标记为主人（主人私聊自动路由至完整工具 Preset，其余全部安全隔离）。',
+      ),
+      h('input', { className: 'cim-input', placeholder: 'QQ OpenID', value: extId, onChange: (e: any) => setExtId(e.target.value) }),
+      h('input', { className: 'cim-input', placeholder: '称呼 / 昵称', value: nickname, onChange: (e: any) => setNickname(e.target.value) }),
+      h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+        h(
+          'label',
+          { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 } },
+          h('input', { type: 'checkbox', checked: isOwner, onChange: (e: any) => setIsOwner(Boolean(e.target.checked)) }),
+          '标记为主人 (Owner)',
+        ),
+        h('button', { type: 'button', className: 'cim-btn sm primary', onClick: () => void handleAddAlias() }, '添加映射'),
+      ),
+      props.aliases.map((a) =>
+        h(
+          'div',
+          {
+            key: a.key,
+            style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, paddingTop: 6, borderTop: '1px solid rgba(130,145,175,0.14)' },
+          },
+          h('span', null, `${a.nickname} (${a.externalId.slice(0, 12)}…) `, a.isOwner ? h('span', { className: 'cim-tag ok' }, '主人') : null),
+          h('button', { type: 'button', className: 'cim-btn sm danger', onClick: () => void imStore.deleteAlias(a.key) }, '删除'),
+        ),
+      ),
+    ),
+    h(
+      'div',
+      { className: 'cim-card' },
+      h('div', { className: 'cim-card-title' }, `表情包库 (${props.stickers.length}) · Phase 1/2 复用`),
+      h(
+        'div',
+        { className: 'cim-muted-text' },
+        '上传表情包并打标签（例如「开心」「摸摸」「无语」）。不仅可在前端 IM 一键发送，模型回复含 [表情:开心] 或未来 psyche-core Phase 2 语义匹配均可直接通过 QQ 发出！',
+      ),
+      h(
+        'div',
+        { style: { display: 'flex', gap: 6 } },
+        h('input', { className: 'cim-input', style: { flex: 1 }, placeholder: '表情标签（如 开心 / 抱抱）', value: stkTag, onChange: (e: any) => setStkTag(e.target.value) }),
+        h('button', { type: 'button', className: 'cim-btn sm primary', onClick: () => stkFileRef.current?.click() }, '上传图片'),
+        h('input', { ref: stkFileRef, type: 'file', accept: 'image/*', style: { display: 'none' }, onChange: handleUploadSticker }),
+      ),
+      h(
+        'div',
+        { className: 'cim-sticker-grid' },
+        props.stickers.map((s) =>
+          h(
+            'div',
+            { key: s.stickerId, className: 'cim-sticker-tile' },
+            h('img', { src: s.assetUrl, alt: s.tag }),
+            h('span', { style: { fontSize: 11 } }, s.tag),
+            h(
+              'button',
+              { type: 'button', className: 'cim-btn sm danger', style: { padding: '1px 6px', fontSize: 10 }, onClick: () => void imStore.deleteSticker(s.stickerId) },
+              '删',
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}

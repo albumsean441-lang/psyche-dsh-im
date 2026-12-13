@@ -1,0 +1,281 @@
+/**
+ * Multimodal media, sticker, attachment prefetch, and optional SILK voice encoding pipeline.
+ *
+ * Designed for BOTH Phase 1 (Tencent Official QQ Bot image/file/voice transport + frontend IM)
+ * and Phase 2 (`psyche-core` ① sticker semantics & ② TTS orchestration).
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import type { CompanionImStateStore } from '../state-store.ts';
+import type { InboundMediaAttachment, StickerRecord } from '../types.ts';
+
+const ALLOWED_QQ_DOWNLOAD_HOSTS = [
+  '.myqcloud.com',
+  '.qpic.cn',
+  '.qq.com',
+  '.qq.com.cn',
+  '.tencentcos.com',
+  '.ugcimg.cn',
+];
+
+const MAX_PREFETCH_BYTES = 20 * 1024 * 1024; // 20 MiB safety cap
+
+export function sniffMimeType(buf: Buffer, fallbackName = ''): string {
+  if (buf.length >= 4) {
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+    if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      return 'image/webp';
+    }
+    if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WAVE') {
+      return 'audio/wav';
+    }
+    if (buf.subarray(0, 3).toString('ascii') === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) {
+      return 'audio/mpeg';
+    }
+    if (buf.subarray(0, 10).toString('ascii').includes('#!SILK_V3')) {
+      return 'audio/silk';
+    }
+  }
+  const ext = extname(fallbackName).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.wav') return 'audio/wav';
+  if (ext === '.mp3') return 'audio/mpeg';
+  if (ext === '.silk' || ext === '.slk') return 'audio/silk';
+  if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.txt' || ext === '.md') return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+export function extForMime(mime: string): string {
+  const m = mime.split(';')[0].trim().toLowerCase();
+  if (m === 'image/png') return '.png';
+  if (m === 'image/jpeg') return '.jpg';
+  if (m === 'image/gif') return '.gif';
+  if (m === 'image/webp') return '.webp';
+  if (m === 'audio/wav') return '.wav';
+  if (m === 'audio/mpeg') return '.mp3';
+  if (m === 'audio/silk') return '.silk';
+  if (m === 'application/pdf') return '.pdf';
+  if (m === 'text/plain') return '.txt';
+  return '.bin';
+}
+
+function isAllowedDownloadHost(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_QQ_DOWNLOAD_HOSTS.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix));
+  } catch {
+    return false;
+  }
+}
+
+export interface SilkEncodeResult {
+  readonly ok: boolean;
+  readonly localPath?: string;
+  readonly mimeType: string;
+  readonly encodedAsSilk: boolean;
+  readonly warning?: string;
+}
+
+export class CompanionMediaPipeline {
+  private readonly store: CompanionImStateStore;
+  private readonly fetchImpl: typeof fetch;
+  private silkModulePromise: Promise<any | null> | null = null;
+
+  constructor(store: CompanionImStateStore, fetchImpl: typeof fetch = fetch) {
+    this.store = store;
+    this.fetchImpl = fetchImpl;
+    mkdirSync(this.store.mediaDir, { recursive: true });
+    mkdirSync(this.store.stickerDir, { recursive: true });
+  }
+
+  /**
+   * Prefetch QQ attachment URLs immediately on receipt so signed QQ URLs never expire
+   * before DSH's model or the frontend IM UI displays them.
+   */
+  async prefetchInboundAttachments(
+    attachments: readonly InboundMediaAttachment[],
+    signal?: AbortSignal,
+  ): Promise<InboundMediaAttachment[]> {
+    const out: InboundMediaAttachment[] = [];
+    for (const att of attachments) {
+      if (att.localPath && existsSync(att.localPath)) {
+        out.push(att);
+        continue;
+      }
+      if (!att.url || !isAllowedDownloadHost(att.url)) {
+        out.push(att);
+        continue;
+      }
+      try {
+        const normalizedUrl = att.url.startsWith('//') ? `https:${att.url}` : att.url;
+        const res = await this.fetchImpl(normalizedUrl, {
+          method: 'GET',
+          signal: signal ?? AbortSignal.timeout(15_000),
+          redirect: 'follow',
+        });
+        if (!res.ok) {
+          out.push(att);
+          continue;
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length === 0 || buf.length > MAX_PREFETCH_BYTES) {
+          out.push(att);
+          continue;
+        }
+        const mimeType = att.mimeType || sniffMimeType(buf, att.fileName ?? '');
+        const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+        const fileName = `${hash}${extForMime(mimeType)}`;
+        const localPath = join(this.store.mediaDir, fileName);
+        if (!existsSync(localPath)) {
+          writeFileSync(localPath, buf);
+        }
+        out.push({
+          ...att,
+          mimeType,
+          sizeBytes: buf.length,
+          localPath,
+        });
+      } catch {
+        out.push(att);
+      }
+    }
+    return out;
+  }
+
+  saveMediaBuffer(buf: Buffer, preferredName = 'upload'): {
+    readonly assetId: string;
+    readonly localPath: string;
+    readonly mimeType: string;
+    readonly assetUrl: string;
+  } {
+    const mimeType = sniffMimeType(buf, preferredName);
+    const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    const assetId = `${hash}${extForMime(mimeType)}`;
+    const localPath = join(this.store.mediaDir, assetId);
+    if (!existsSync(localPath)) {
+      writeFileSync(localPath, buf);
+    }
+    return {
+      assetId,
+      localPath,
+      mimeType,
+      assetUrl: `/api/companion-im/assets/media/${encodeURIComponent(assetId)}`,
+    };
+  }
+
+  saveStickerBuffer(tag: string, buf: Buffer, originalName = 'sticker'): StickerRecord {
+    const cleanTag = tag.trim() || '未命名表情';
+    const mimeType = sniffMimeType(buf, originalName);
+    const id = `stk_${randomUUID().slice(0, 10)}`;
+    const fileName = `${id}${extForMime(mimeType)}`;
+    const localPath = join(this.store.stickerDir, fileName);
+    writeFileSync(localPath, buf);
+    const record: StickerRecord = {
+      stickerId: id,
+      tag: cleanTag,
+      fileName,
+      localPath,
+      mimeType,
+      createdAt: new Date().toISOString(),
+    };
+    return this.store.upsertSticker(record);
+  }
+
+  resolveAssetFile(bucket: 'media' | 'stickers', fileName: string): { path: string; mimeType: string } | null {
+    const clean = fileName.replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!clean || clean !== fileName || clean.includes('..')) return null;
+    const baseDir = bucket === 'stickers' ? this.store.stickerDir : this.store.mediaDir;
+    const fullPath = join(baseDir, clean);
+    if (!existsSync(fullPath)) return null;
+    const head = readFileSync(fullPath).subarray(0, 32);
+    return { path: fullPath, mimeType: sniffMimeType(head, clean) };
+  }
+
+  private async loadSilkWasm(): Promise<any | null> {
+    if (!this.silkModulePromise) {
+      this.silkModulePromise = import('silk-wasm')
+        .then((mod) => mod)
+        .catch(() => null);
+    }
+    return this.silkModulePromise;
+  }
+
+  /**
+   * Prepare an audio file or base64 payload for Tencent Official QQ Bot `sendVoice`.
+   * - If already SILK v3, passes straight through.
+   * - If PCM WAV (16-bit LE) and optional `silk-wasm` is installed, encodes to `.silk`.
+   * - Otherwise preserves the original WAV/MP3 path so `@tencent-connect/qqbot-nodejs`
+   *   or fallback logic can handle it cleanly without crashing.
+   */
+  async prepareVoiceForQq(params: {
+    readonly localPath?: string;
+    readonly audioBase64?: string;
+    readonly mimeType?: string;
+  }): Promise<SilkEncodeResult> {
+    let buf: Buffer | null = null;
+    let sourcePath = params.localPath;
+    if (sourcePath && existsSync(sourcePath)) {
+      buf = readFileSync(sourcePath);
+    } else if (params.audioBase64) {
+      buf = Buffer.from(params.audioBase64.replace(/^data:[^;]+;base64,/, ''), 'base64');
+      const saved = this.saveMediaBuffer(buf, 'voice.wav');
+      sourcePath = saved.localPath;
+    }
+    if (!buf || !sourcePath) {
+      return {
+        ok: false,
+        mimeType: 'audio/silk',
+        encodedAsSilk: false,
+        warning: 'No audio payload available for voice segment',
+      };
+    }
+
+    const mime = params.mimeType || sniffMimeType(buf, sourcePath);
+    if (mime === 'audio/silk') {
+      return { ok: true, localPath: sourcePath, mimeType: 'audio/silk', encodedAsSilk: true };
+    }
+
+    // Attempt WAV PCM -> SILK v3 conversion when optional silk-wasm is available
+    if (mime === 'audio/wav' && buf.length > 44 && buf.subarray(0, 4).toString('ascii') === 'RIFF') {
+      const silkMod = await this.loadSilkWasm();
+      if (silkMod && typeof silkMod.encode === 'function') {
+        try {
+          const sampleRate = buf.readUInt32LE(24) || 24000;
+          const pcm = buf.subarray(44);
+          const encoded = await silkMod.encode(pcm, sampleRate);
+          const silkBytes = Buffer.from(encoded.data ?? encoded);
+          const hash = createHash('sha256').update(silkBytes).digest('hex').slice(0, 16);
+          const silkPath = join(this.store.mediaDir, `${hash}.silk`);
+          writeFileSync(silkPath, silkBytes);
+          return { ok: true, localPath: silkPath, mimeType: 'audio/silk', encodedAsSilk: true };
+        } catch (err) {
+          return {
+            ok: true,
+            localPath: sourcePath,
+            mimeType: mime,
+            encodedAsSilk: false,
+            warning: `SILK encode failed, passing raw audio: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      localPath: sourcePath,
+      mimeType: mime,
+      encodedAsSilk: false,
+      warning: 'silk-wasm unavailable or non-WAV input; passing original audio file',
+    };
+  }
+}
