@@ -66,6 +66,8 @@ export interface CompanionInboundEnvelope {
   readonly text: string;
   readonly directMentioned: boolean;
   readonly mentionsOtherOnly?: boolean;
+  /** A separate peer mention without text, quotes, files or @all. */
+  readonly peerMentionOnly?: boolean;
   readonly isOwner?: boolean;
   readonly isThirdPartyBot?: boolean;
   readonly replyToMessageId?: string;

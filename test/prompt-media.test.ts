@@ -63,6 +63,28 @@ function setup(t: TestContext, limits = {}, disabled = false) {
   return { store, binding, media, warnings, prompts, pic, incoming, ask };
 }
 
+test('a personal image follow-up keeps the speaker, a group question keeps the group', async t => {
+  const { pic, incoming, ask } = setup(t);
+  for (let n = 1; n <= 4; n++) {
+    await incoming({ senderId: n === 1 ? 'member' : 'id' + n, messageIndex: String(n), attachments: [pic(n)] }, -15 + n);
+  }
+  assert.deepEqual((await ask('我刚发的那张图里是什么？')).ids, ['image-1']);
+  assert.deepEqual((await ask('我刚发的图片呢？', { senderId: 'different' })).ids, []);
+  assert.deepEqual((await ask('我刚发的那张图', { replyToMessageId: '3' })).ids, ['image-3']);
+  assert.deepEqual((await ask('对比一下大家发的图片')).ids, ['image-4','image-3','image-2']);
+});
+
+test('a personal follow-up can recover a previously admitted image without replaying it on unrelated turns', async t => {
+  const { store, pic, incoming, ask } = setup(t);
+  await incoming({ attachments: [pic(1)] }, -60);
+  const { entry } = await incoming({ directMentioned: true, attachments: [pic(2)] }, -30);
+  assert.equal(entry?.status, 'sent');
+  store.appendTimeline({ ...entry!, id: 'response', direction: 'outbound', bubbles: [], text: 'ok' });
+  await incoming({ senderId: 'someone-else', attachments: [pic(3)] }, -10);
+  assert.deepEqual((await ask('我刚发的那张图呢？')).ids, ['image-2']);
+  assert.deepEqual((await ask('好的')).ids, ['image-3']);
+});
+
 test('three silent QQ images become real, attributed DSH attachments on the next turn', async t => {
   const { prompts, pic, incoming, ask } = setup(t);
   for (let n = 1; n <= 3; n++) {

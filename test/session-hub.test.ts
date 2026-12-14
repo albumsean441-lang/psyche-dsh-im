@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { normalizeQqInboundMessage } from '../src/transports/qq-official.ts';
 import { CompanionSessionHub } from '../src/hub/session-hub.ts';
 import { CompanionSseBus } from '../src/hub/sse-bus.ts';
 import { CompanionImStateStore } from '../src/state-store.ts';
@@ -34,6 +35,52 @@ function offlineHub(t: TestContext, debounceWindowMs = 0) {
   hub.bindExistingSession({ botId: 'bot', chatId: 'user', conversationType: 'direct', sessionId: 'dm' });
   return hub;
 }
+
+test('a peer-only correction only retires the same person’s unaddressed question', async t => {
+  const hub = offlineHub(t, 100);
+  hub.store.updateSettings({ globalEnabled: true });
+  hub.bindExistingSession({ botId: 'bot', chatId: 'room', conversationType: 'group', sessionId: 'g' });
+  const seen: string[] = [];
+  const h = hub as any;
+  h.processInboundBurst = async (_: string, parts: CompanionInboundEnvelope[]) => { seen.push(h.mergeBurst(parts).text); };
+  const send = (from: string, content: string) => hub.handleInboundEnvelope(normalizeQqInboundMessage({
+    kind: 'group', groupOpenid: 'room', author: {id:from}, content
+  }, 'bot', new Set(['bot']), '')!);
+  await send('a','question'); await send('a','<@b>');
+  assert.deepEqual(seen, []);
+  await send('a','<@bot> direct'); await send('a','<@b>');
+  await send('a','different sender'); await send('c','<@b>');
+  await send('a','first'); await send('a','<@b> new topic');
+  await send('','unknown1'); await send('','unknown2'); await send('c','<@b>');
+  assert.deepEqual(seen, ['direct','different sender','first','unknown1','unknown2']);
+  assert.equal(normalizeQqInboundMessage({kind:'group',groupOpenid:'room',content:'unknown'}, 'bot',new Set(),'')?.senderId, '');
+});
+
+test('a late peer mention cancels a gate already running without submitting a reply', async t => {
+  const hub = offlineHub(t);
+  hub.store.updateSettings({globalEnabled:true});
+  hub.bindExistingSession({botId:'bot',chatId:'room',conversationType:'group',sessionId:'g'});
+  const h = hub as any;
+  let notify!: () => void, resume!: () => void;
+  const started = new Promise<void>(resolve => {notify=resolve;});
+  const release = new Promise<void>(resolve => {resume=resolve;});
+  let submissions = 0;
+  h.attachBridgeIfReady = () => {};
+  h.explicitBridge = {ensureImScopeBound(){}, async evaluateInbound(){
+    notify(); await release; return {shouldEnter:true};
+  }};
+  h.submitInboundToDsh = async () => {submissions++;};
+  const send = (content:string) => hub.handleInboundEnvelope(normalizeQqInboundMessage({
+    kind:'group',groupOpenid:'room',author:{id:'a'},content
+  },'bot',new Set(['bot']),'')!);
+  const pending=send('明天几点出发？');
+  await started;
+  const correction=send('<@b>');
+  resume();
+  const [result]=await Promise.all([pending,correction]);
+  assert.equal(result.entry?.skipReason,'mentioned_other_member');
+  assert.equal(submissions,0);
+});
 
 test('only consecutive fragments from the same group sender share text, images and addressing', async t => {
   const hub = offlineHub(t, 30);

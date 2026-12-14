@@ -154,8 +154,8 @@ export function normalizeQqInboundMessage(
   const isGroup = rawMsg.kind === 'group' || Boolean(rawMsg.groupOpenid);
   const authorId = rawMsg.author?.id ?? rawMsg.senderId ?? rawMsg.authorId ?? '';
   const chatId = String(isGroup ? (rawMsg.groupOpenid ?? rawMsg.targetId ?? '') : authorId).trim();
-  const senderId = String(authorId || chatId).trim();
-  if (!chatId || !senderId) return null;
+  const senderId = String(authorId).trim();
+  if (!chatId || (!isGroup && !senderId)) return null;
 
   const mentions = Array.isArray(rawMsg.mentions) ? rawMsg.mentions : [];
   const mentionNameById = new Map<string, string>();
@@ -230,7 +230,11 @@ export function normalizeQqInboundMessage(
     .join('\n');
   const finalText = cleanText || (voiceAsr ? `[语音转写] ${voiceAsr}` : '');
 
-  const isOwner = Boolean(ownerOpenid && (ownerOpenid === '*' || senderId === ownerOpenid));
+  const isOwner = Boolean(senderId && ownerOpenid && (ownerOpenid === '*' || senderId === ownerOpenid));
+  const peerMentionOnly = Boolean(senderId && mentionsOtherOnly && !replyToMessageId && !replyImages?.length &&
+    !attachments.length && !mentions.some((m: any) => m?.scope === 'all') &&
+    !allMarkers.some(id => /^(all|everyone)$/i.test(id)) &&
+    !(rawContent + rawOriginal).replace(markerRe, '').trim());
   const resolvedMessageId = String(rawMsg.messageId ?? rawMsg.replyTarget?.msgId ?? rawMsg.id ?? '').trim() || undefined;
   const resolvedSenderName = String(rawMsg.author?.name ?? rawMsg.senderName ?? '').trim() || undefined;
 
@@ -246,6 +250,7 @@ export function normalizeQqInboundMessage(
     text: finalText,
     directMentioned: addressed,
     mentionsOtherOnly,
+    peerMentionOnly,
     isOwner,
     isThirdPartyBot: Boolean(rawMsg.author?.isBot ?? rawMsg.senderIsBot),
     replyToMessageId,
