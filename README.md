@@ -1,6 +1,8 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.2 开发预览版**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.3 开发预览版**。
+
+群聊只合并同一位发言人的连续消息。切换发言人或引用不同消息时，按顺序分别提交，文字、图片、提及和发言人身份各自保留。同一群仍使用同一个会话和插话预算。
 
 - **从 QQ 进入 DSH**　通过官方 WebSocket 连接接收私聊、群聊、引用和附件。支持扫码接入和手动填写机器人凭证，无需对外开放 QQ 回调端口。
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
@@ -55,7 +57,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.2.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.3.tgz` 安装本地构建包。
 
 ### 联调测试
 
