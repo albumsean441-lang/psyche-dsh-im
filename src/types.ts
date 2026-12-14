@@ -61,6 +61,8 @@ export interface CompanionInboundEnvelope {
   readonly senderName?: string;
   readonly conversationTitle?: string;
   readonly messageId?: string;
+  /** QQ msgIdx is the key for refMsgIdx. It differs from the passive reply messageId. */
+  readonly messageIndex?: string;
   readonly text: string;
   readonly directMentioned: boolean;
   readonly mentionsOtherOnly?: boolean;
@@ -68,6 +70,7 @@ export interface CompanionInboundEnvelope {
   readonly isThirdPartyBot?: boolean;
   readonly replyToMessageId?: string;
   readonly replyToText?: string;
+  readonly replyImages?: readonly InboundMediaAttachment[];
   readonly attachments?: readonly InboundMediaAttachment[];
   readonly receivedAtIso?: string;
 }
@@ -300,6 +303,7 @@ export interface TimelineBubble {
 
 export interface ImTimelineEntry {
   readonly id: string;
+  readonly messageIndex?: string;
   readonly sessionId: string;
   readonly bindingKey: string | null;
   readonly direction: 'inbound' | 'outbound' | 'system';

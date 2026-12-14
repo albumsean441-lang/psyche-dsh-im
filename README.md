@@ -1,10 +1,18 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.1 开发预览版**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.2 开发预览版**。
 
 - **从 QQ 进入 DSH**　通过官方 WebSocket 连接接收私聊、群聊、引用和附件。支持扫码接入和手动填写机器人凭证，无需对外开放 QQ 回调端口。
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
 - **与 [PsycheCore](https://github.com/albumsean441-lang/psyche-core) 联动**　Core 负责群聊回复判断、记忆、情绪状态和分段规划。IM 负责渠道投递、插话中断、回执和主动消息队列（Outbox）的实际发送。接口见 [CompanionBridgeContract v1](https://github.com/albumsean441-lang/psyche-core/blob/main/docs/COMPANION_BRIDGE_CONTRACT_V1.md)。
+
+## 群聊图片上下文
+
+群里先发图、稍后再问时，IM 会在下一轮实际进入助手的消息里补上近期图片。群聊发言限制保持不变，跳过回复时不会单独调用模型读图。
+
+- 优先附上本条消息和 QQ 引用里的图。引用只有序号时，在同一会话、同一绑定的最近 40 条记录中按 QQ 消息序号匹配。找不到对应图片时，不拿其他图片替代。
+- 普通群聊从上次回复后的最近 12 条未回复消息里，选取 10 分钟内最多 3 张缓存图，标明发言者和图号。明确追问「上一张图」时，也可以找到上次回复之前的近期图片。仅 @ 其他成员的图片不自动带入。
+- 每轮最多 4 张，单张原始文件最多 20 MiB，合计最多 24 MiB，同时遵守 DSH 更低的限额。通过 DSH 附件服务逐张校验和压缩，重复图片共用一个附件。无法读取的图片会标明「图片未载入」，不会向模型传递临时下载链接。识图需要支持图片输入的模型。
 
 ## 群聊插话试验
 
@@ -47,7 +55,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.1.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.2.tgz` 安装本地构建包。
 
 ### 联调测试
 

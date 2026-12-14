@@ -20,7 +20,7 @@ const ALLOWED_QQ_DOWNLOAD_HOSTS = [
   '.ugcimg.cn',
 ];
 
-const MAX_PREFETCH_BYTES = 20 * 1024 * 1024; // 20 MiB safety cap
+export const MAX_PREFETCH_BYTES = 20 * 1024 * 1024; // 20 MiB safety cap
 
 export function sniffMimeType(buf: Buffer, fallbackName = ''): string {
   if (buf.length >= 4) {
@@ -120,7 +120,7 @@ export class CompanionMediaPipeline {
         const normalizedUrl = att.url.startsWith('//') ? `https:${att.url}` : att.url;
         const res = await this.fetchImpl(normalizedUrl, {
           method: 'GET',
-          signal: signal ?? AbortSignal.timeout(15_000),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
           redirect: 'follow',
         });
         if (!res.ok) {
@@ -132,7 +132,10 @@ export class CompanionMediaPipeline {
           out.push(att);
           continue;
         }
-        const mimeType = att.mimeType || sniffMimeType(buf, att.fileName ?? '');
+        const detected = sniffMimeType(buf);
+        const mimeType = att.kind === 'image' && detected.startsWith('image/')
+          ? detected
+          : att.mimeType || sniffMimeType(buf, att.fileName ?? '');
         const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
         const fileName = `${hash}${extForMime(mimeType)}`;
         const localPath = join(this.store.mediaDir, fileName);

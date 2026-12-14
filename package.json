@@ -1,6 +1,6 @@
 {
   "name": "dsh-companion-im",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "license": "AGPL-3.0-only",
   "description": "QQ bot transport, conversation UI and PsycheCore integration for DeepSeek Harness",
