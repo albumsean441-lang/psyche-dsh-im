@@ -1,4 +1,4 @@
-# DSH Companion IM Bundle Patch (compatible with @deepseek-ai/dsh 0.2.x + psyche-core)
+# DSH Companion IM Bundle Patch (see package.json for the tested DSH release lines)
 #
 # Mounts `dsh-companion-im` alongside two security-isolated Agent Presets that
 # inherit `psyche-core` Frozen L0, 9 static tools, and cold-cache compaction cleanly

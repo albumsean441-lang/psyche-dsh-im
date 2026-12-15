@@ -8,6 +8,20 @@ import ReactDOMServer from 'react-dom/server';
 
 const ROOT_DIR = resolve(import.meta.dirname, '..');
 
+test('host version ranges and the installable bundle agree in the IM package and lockfile', () => {
+  const read = (path: string) => JSON.parse(readFileSync(resolve(ROOT_DIR, path), 'utf8'));
+  const pkg = read('package.json');
+  const root = read('package-lock.json').packages[''];
+  assert.equal(root.version, pkg.version);
+  assert.equal(root.engines.dsh, pkg.engines.dsh);
+  assert.match(pkg.engines.dsh, /\b0\.3\.0-rc\.2\b/);
+  assert.match(pkg.engines.dsh, /\b0\.2\.2-rc\.5\b/);
+  assert.deepEqual(root.peerDependencies, pkg.peerDependencies);
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-base'], pkg.engines.dsh);
+  assert.equal(pkg.dependencies['@deepseek-ai/dsh-base'], undefined);
+  assert.ok(readFileSync(resolve(ROOT_DIR, pkg.dsh.bundle.patch), 'utf8').includes('name: ' + pkg.name));
+});
+
 test('lib/client.js loads via DSH __ModuleLoader__, registers all 6 slots cleanly, and SSR-renders every component', () => {
   const bundleSource = readFileSync(resolve(ROOT_DIR, 'lib', 'client.js'), 'utf8');
   let registeredModule: { id: string; exports: any } | null = null;

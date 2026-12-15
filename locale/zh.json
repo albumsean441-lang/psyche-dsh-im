@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "伴侣 IM（腾讯官方 QQ + 会话窗内 IM）",
-    "description": "面向 DeepSeek Harness 与 psyche-core 的腾讯官方 QQ 机器人接入层及会话窗口深度耦合前端 IM。"
+    "title": "伴侣 IM · QQ 会话接入",
+    "description": "将 QQ 机器人的私聊和群聊接入 DSH 会话，追问时附上引用图片，并在会话面板查看投递回执。"
   }
 }

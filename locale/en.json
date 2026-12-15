@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Companion IM (QQ Official + Session IM)",
-    "description": "Deeply coupled session-window IM frontend and Tencent Official QQ Bot bridge for DeepSeek Harness & psyche-core."
+    "title": "Psyche DSH IM · QQ conversations",
+    "description": "Connect QQ bot chats to DSH sessions, bring quoted images into follow-up questions and inspect delivery receipts."
   }
 }

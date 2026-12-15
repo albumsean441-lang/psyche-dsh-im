@@ -1,9 +1,9 @@
 {
   "name": "dsh-companion-im",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "license": "AGPL-3.0-only",
-  "description": "QQ bot transport, conversation UI and PsycheCore integration for DeepSeek Harness",
+  "description": "Psyche DSH IM connects QQ bot conversations to DeepSeek Harness sessions with image context, delivery receipts and an optional PsycheCore bridge.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/albumsean441-lang/psyche-dsh-im.git"
@@ -69,7 +69,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.1 <5.0.0",
-    "@deepseek-ai/dsh-base": ">=0.1.0-rc.5 <0.3.0"
+    "@deepseek-ai/dsh-base": ">=0.1.0-rc.5 <0.3.0-0 || >=0.2.2-rc.5 <0.2.2 || >=0.3.0-rc.2 <=0.3.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -88,7 +88,7 @@
   },
   "engines": {
     "node": ">=24.0.0",
-    "dsh": ">=0.1.0-rc.5 <0.3.0"
+    "dsh": ">=0.1.0-rc.5 <0.3.0-0 || >=0.2.2-rc.5 <0.2.2 || >=0.3.0-rc.2 <=0.3.0"
   },
   "devDependencies": {
     "esbuild": "0.25.12",

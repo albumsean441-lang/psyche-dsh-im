@@ -1,6 +1,6 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.4 开发预览版**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.5 开发预览版**。
 
 群聊只合并同一位发言人的连续消息。切换发言人或引用不同消息时，按顺序分别提交，文字、图片、提及和发言人身份各自保留。同一群仍使用同一个会话和插话预算。
 
@@ -8,9 +8,13 @@
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
 - **与 [PsycheCore](https://github.com/albumsean441-lang/psyche-core) 联动**　Core 负责群聊回复判断、记忆、情绪状态和分段规划。IM 负责渠道投递、插话中断、回执和主动消息队列（Outbox）的实际发送。接口见 [CompanionBridgeContract v1](https://github.com/albumsean441-lang/psyche-core/blob/main/docs/COMPANION_BRIDGE_CONTRACT_V1.md)。
 
-## 0.1.4 的群聊变化
+## 0.1.5 与 DSH 兼容性
 
-推荐配合 PsycheCore 0.4.0。同一人先发普通问题，紧接着单独 @ 其他人时，IM 会取消还没发出的对应候选。不会取消原本点名机器人或带引用的请求。无法识别作者的群消息独立处理，群号不会充当个人身份。
+这一版更新了中英文插件说明，统一了 DSH 与宿主依赖的版本范围，明确接受 `0.2.2-rc.5` 和 `0.3.0-rc.2`。0.3.0 正式版在声明范围内，当前实测的是候选版。
+
+## 群聊消息归属
+
+推荐配合 PsycheCore 0.4.1。同一人先发普通问题，紧接着单独 @ 其他人时，IM 会取消还没发出的对应候选。不会取消原本点名机器人或带引用的请求。无法识别作者的群消息独立处理，群号不会充当个人身份。
 
 ## 群聊图片上下文
 
@@ -29,7 +33,7 @@
 
 ## 安装与接入
 
-准备 Node.js 24 或更高版本以及 DSH 0.2.x。建议在独立的测试用 `DSH_HOME` 下操作。完整联动需要两个插件在同一个 DSH 实例中运行。
+支持 DSH 0.2 系列，并从 `0.3.0-rc.2` 起适配 0.3.0。使用该候选版时，Node.js 需满足 `^24.22.3 || >=26.13.1`。建议在独立的测试用 `DSH_HOME` 下操作。完整联动需要两个插件在同一个 DSH 实例中运行。
 
 ```bash
 dsh plugin --profile web add github:albumsean441-lang/psyche-core
@@ -62,7 +66,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.4.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.5.tgz` 安装本地构建包。
 
 ### 联调测试
 
