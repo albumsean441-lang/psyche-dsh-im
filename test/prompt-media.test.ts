@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -135,6 +135,49 @@ test('quote by msgIdx survives replies and beats nearby unrelated pictures', asy
   assert.deepEqual((await ask('这个？', { replyToMessageId: 'unknown' })).ids, []);
 });
 
+// Minimal marker stream for prefetch framing. The APP1 payload deliberately
+// contains a thumbnail EOI. It cannot prove the outer scan was transferred.
+const framedJpeg = Uint8Array.from([0xff,0xd8,0xff,0xe1,0,4,0xff,0xd9,
+  0xff,0xda,0,8,1,1,0,0,63,0,10,0xff,0,17,0xff,0xd9]);
+
+test('one truncated JPEG retries inside the original deadline, without leaking its signed URL', async t => {
+  const { store } = setup(t);
+  const warnings: string[] = [];
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const downloader = new CompanionMediaPipeline(store, async (_url, init) => {
+    signals.push(init?.signal);
+    return new Response(signals.length === 1 ? framedJpeg.slice(0,-2) : framedJpeg);
+  }, message => warnings.push(message));
+  const [image] = await downloader.prefetchInboundAttachments([
+    {kind:'image', url:'https://gchat.qpic.cn/p.jpg?secret=neverlog'},
+  ]);
+  assert.equal(signals.length,2);
+  assert.equal(signals[0],signals[1]);
+  assert.equal(image.sizeBytes,framedJpeg.length);
+  assert.ok(image.localPath?.endsWith('.jpg'));
+  assert.deepEqual(warnings,['[companion-im] image fetch INCOMPLETE_JPEG retry']);
+});
+
+test('a repeated truncation skips only that file, does not cache it or retry HTTP denial', async t => {
+  const { store } = setup(t);
+  const calls: string[] = [];
+  const downloader = new CompanionMediaPipeline(store, async url => {
+    const key = new URL(String(url)).pathname;
+    calls.push(key);
+    if (key === '/deny') return new Response(null,{status:403});
+    return new Response(key === '/bad' ? framedJpeg.slice(0,-2) : framedJpeg);
+  });
+  const items = await downloader.prefetchInboundAttachments(['bad','ok','deny'].map(name =>
+    ({kind:'image',url:'https://gchat.qpic.cn/'+name})));
+  assert.deepEqual(calls,['/bad','/bad','/ok','/deny']);
+  assert.deepEqual(items.map(x=>!!x.localPath),[false,true,false]);
+  assert.equal(readdirSync(store.mediaDir).length,1);
+  const aborted = new AbortController();
+  aborted.abort();
+  await downloader.prefetchInboundAttachments([{kind:'image',url:'https://gchat.qpic.cn/late'}],aborted.signal);
+  assert.equal(calls.length,4);
+});
+
 test('QQ quoted media is preserved separately and can be admitted even without a local timeline hit', async t => {
   const { ask, store } = setup(t);
   const message = normalizeQqInboundMessage({
@@ -146,11 +189,11 @@ test('QQ quoted media is preserved separately and can be admitted even without a
   assert.equal(message?.attachments, undefined);
   assert.equal(message?.replyImages?.length, 1);
   const downloader = new CompanionMediaPipeline(store, async () =>
-    new Response(Uint8Array.from([0xff, 0xd8, 0xff, 0, 10])));
+    new Response(framedJpeg));
   const replyImages = await downloader.prefetchInboundAttachments(message!.replyImages!);
   assert.equal(replyImages[0].mimeType, 'image/jpeg');
   const r = await ask(message!.text, { ...message, replyImages });
-  assert.deepEqual(r.ids, ['image-10']);
+  assert.deepEqual(r.ids, ['image-0']);
   assert.doesNotMatch(r.text, /signed|secret/);
 });
 

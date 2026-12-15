@@ -110,6 +110,46 @@ test('only consecutive fragments from the same group sender share text, images a
   assert.equal(h.pendingBursts.size, 0);
 });
 
+test('group delivery tracks the intended speaker and never charges a newer passive window', async t => {
+  const hub = offlineHub(t);
+  const h = hub as any;
+  hub.store.updateSettings({globalEnabled:true,globalDryRun:false});
+  hub.upsertBot({botId:'bot',enabled:true,dryRun:false});
+  const room = hub.bindExistingSession({botId:'bot',chatId:'room',conversationType:'group',sessionId:'g'});
+  h.attachBridgeIfReady = () => {};
+  h.processInboundBurst = async () => null;
+  h.pacingScale = 1;
+  h.explicitBridge = {
+    planOutbound: () => ({planId:'plan',sanitizedText:'ok',segments:[0,1].map(index =>
+      ({kind:'text',index,text:'s'+index,delayMs:index*25}))}),
+    settleDelivery(){},
+  };
+  for (const [sender, direct, quote, expected] of [
+    ['b',false,'','sent'], ['b',false,'other','sent'], ['a',false,'','interrupted'],
+    ['b',true,'','interrupted'], ['b',false,'receipt','interrupted'],
+  ] as const) {
+    const window = {lastPassiveMsgId:'original',lastPassiveMsgAt:Date.now(),lastPassiveUsedCount:0};
+    hub.store.updateBinding(room.bindingKey,window);
+    const targets: string[] = [];
+    h.transports.set('bot', {
+      getStatus:()=>({state:'connected'}),stop:async()=>{},
+      async sendSegment(target:any) {
+        targets.push(target.passiveMsgId);
+        if (targets.length === 1) return {ok:true,providerMessageId:'receipt',usedPassiveWindow:true};
+        return {ok:true,providerMessageId:'next',usedPassiveWindow:true};
+      },
+    });
+    const draft = {sender:'a',started:Date.now(),canRedirect:false,redirected:false,sent:false};
+    const result = hub.deliverAssistantReply('g','ok',{draft,deliverToQq:true});
+    await Promise.resolve(); // first transport acknowledgement
+    await hub.handleInboundEnvelope({platform:'qq_official',botId:'bot',senderId:sender,chatId:'room',
+      conversationType:'group',messageId:'new',text:'next',directMentioned:direct,replyToMessageId:quote||undefined});
+    assert.equal((await result).status,expected);
+    assert.deepEqual(targets,expected==='sent'?['original','original']:['original']);
+    assert.equal(hub.store.getBinding(room.bindingKey)?.lastPassiveUsedCount,0);
+  }
+});
+
 test('offline QQ delivery never acknowledges an operator message or assistant reply', async (t) => {
   const hub = offlineHub(t);
   const direct = await hub.sendFromFrontendIm({ sessionId: 'dm', mode: 'direct_qq', text: '测试消息' });

@@ -24,7 +24,7 @@ test('host version ranges and the installable bundle agree in the IM package and
 
 test('lib/client.js loads via DSH __ModuleLoader__, registers all 6 slots cleanly, and SSR-renders every component', () => {
   const bundleSource = readFileSync(resolve(ROOT_DIR, 'lib', 'client.js'), 'utf8');
-  let registeredModule: { id: string; exports: any } | null = null;
+  const registration: { value?: { id: string; exports: any } } = {};
 
   const sandbox: Record<string, any> = {
     window: {
@@ -35,7 +35,7 @@ test('lib/client.js loads via DSH __ModuleLoader__, registers all 6 slots cleanl
             if (dep === 'react-dom') return ReactDOMServer;
             throw new Error(`Unexpected external dependency: ${dep}`);
           });
-          registeredModule = { id: spec.id, exports };
+          registration.value = { id: spec.id, exports };
         },
       },
     },
@@ -45,6 +45,7 @@ test('lib/client.js loads via DSH __ModuleLoader__, registers all 6 slots cleanl
   };
 
   vm.runInNewContext(bundleSource, sandbox);
+  const registeredModule = registration.value;
   assert.ok(registeredModule, 'Client bundle must invoke window.__ModuleLoader__.load');
   assert.equal(registeredModule!.id, 'dsh-companion-im');
 

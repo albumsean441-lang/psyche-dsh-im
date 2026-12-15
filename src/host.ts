@@ -54,7 +54,7 @@ export function apply(ctx: DshHostContextLike & Record<string, any>, rawConfig: 
   const logger = typeof ctx.logger === 'function' ? ctx.logger('dsh-companion-im') : console;
   const config = resolvePluginConfig(rawConfig);
   const store = new CompanionImStateStore(config.dataDir);
-  const media = new CompanionMediaPipeline(store);
+  const media = new CompanionMediaPipeline(store, fetch, message => logger.warn?.(message));
   const sse = new CompanionSseBus();
   const hub = new CompanionSessionHub({
     config,
