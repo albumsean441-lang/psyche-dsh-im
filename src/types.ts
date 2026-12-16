@@ -52,6 +52,8 @@ export interface InboundMediaAttachment {
   readonly asrText?: string;
 }
 
+export type DisplayNameSource = 'manual' | 'self' | 'card' | 'peers' | 'account' | 'fallback';
+
 export interface CompanionInboundEnvelope {
   readonly platform: ImPlatformKind;
   readonly botId: string;
@@ -59,6 +61,10 @@ export interface CompanionInboundEnvelope {
   readonly conversationType: 'direct' | 'group';
   readonly senderId: string;
   readonly senderName?: string;
+  readonly senderNameSource?: DisplayNameSource;
+  readonly groupCardPresent?: boolean;
+  readonly addressedMember?: { readonly id: string; readonly name: string };
+  readonly canAskGroupTerm?: boolean;
   readonly conversationTitle?: string;
   readonly messageId?: string;
   /** QQ msgIdx is the key for refMsgIdx. It differs from the passive reply messageId. */
@@ -312,6 +318,8 @@ export interface ImTimelineEntry {
   readonly source: 'qq_official' | 'onebot_v11' | 'dsh_web' | 'proactive_outbox' | 'local_debug';
   readonly senderId: string;
   readonly senderName: string;
+  readonly senderNameSource?: DisplayNameSource;
+  readonly groupCardPresent?: boolean;
   readonly conversationType: 'direct' | 'group';
   readonly directMentioned?: boolean;
   readonly text: string;

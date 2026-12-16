@@ -61,7 +61,7 @@ export function createCompanionImHttpHandler(
         sendJson(res, 200, {
           ok: true,
           plugin: 'dsh-companion-im',
-          version: '0.1.6',
+          version: '0.2.0',
           bridgeConnected: Boolean(bridge),
           bridgeVersion: bridge?.pluginVersion ?? null,
           botsCount: hub.store.listBots().length,

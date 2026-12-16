@@ -9,6 +9,7 @@
  */
 
 import { homedir } from 'node:os';
+import { admitRoute } from './route-admission.ts';
 import { join } from 'node:path';
 import { createCompanionImHttpHandler } from './api/http-routes.ts';
 import { CompanionSessionHub, type DshHostContextLike } from './hub/session-hub.ts';
@@ -95,7 +96,9 @@ export function apply(ctx: DshHostContextLike & Record<string, any>, rawConfig: 
       kind: 'prefix',
       path: '/api/companion-im',
       auth: 'required',
-      handler: (req: any, res: any) => httpHandler(req, res),
+      handler: (req: any, res: any, peer?: unknown) => {
+        if (admitRoute(req, res, peer, () => safeGet(ctx, 'connection'))) return httpHandler(req, res);
+      },
     });
     if (typeof unregister === 'function') cleanups.push(unregister);
     logger.info?.('[dsh-companion-im] mounted same-origin HTTP/SSE routes at /api/companion-im');

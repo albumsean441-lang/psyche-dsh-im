@@ -125,7 +125,10 @@ export function TimelineBubbleList(props: {
           h(
             'div',
             { className: 'cim-msg-meta' },
-            h('span', null, entry.senderName),
+            h('span', { title: entry.senderNameSource ? ({
+              manual: '手动别名', self: '本人指定的称呼', card: '本群名片', peers: '本群多位成员的共同称呼',
+              account: '账号昵称', fallback: '未收到昵称',
+            })[entry.senderNameSource] + (entry.groupCardPresent ? ' · 本条收到 QQ 群名片' : '') : undefined }, entry.senderName),
             h('span', null, formatTime(entry.createdAt)),
             entry.moodDesc ? h('span', { className: 'cim-tag' }, entry.moodDesc) : null,
             statusBadge(entry),

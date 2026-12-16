@@ -1,12 +1,19 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.1.6 开发预览版**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.2.0 开发预览版**。
 
 群聊只合并同一位发言人的连续消息。切换发言人或引用不同消息时，按顺序分别提交，文字、图片、提及和发言人身份各自保留。同一群仍使用同一个会话和插话预算。
 
 - **从 QQ 进入 DSH**　通过官方 WebSocket 连接接收私聊、群聊、引用和附件。支持扫码接入和手动填写机器人凭证，无需对外开放 QQ 回调端口。
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
 - **与 [PsycheCore](https://github.com/albumsean441-lang/psyche-core) 联动**　Core 负责群聊回复判断、记忆、情绪状态和分段规划。IM 负责渠道投递、插话中断、回执和主动消息队列（Outbox）的实际发送。接口见 [CompanionBridgeContract v1](https://github.com/albumsean441-lang/psyche-core/blob/main/docs/COMPANION_BRIDGE_CONTRACT_V1.md)。
+
+## 0.2.0 · 群名片与称呼
+
+- QQ 群消息优先使用手动别名，其次为本人明确指定的称呼、群名片、本群多人一致称呼及账号昵称。支持[腾讯的群内昵称字段](https://bot.q.qq.com/wiki/develop/api-v2/changelog.html)。把鼠标移到时间线上的名字可查看来源。
+- 「以后叫我小悠吧」和「别叫我小悠了」只影响发言人在本群的称呼。两名不同成员在七天内明确 @ 同一个人并用相同名字打招呼，也能提供称呼证据。群名片与推断名称不写入全局别名，不授予主人权限。
+- 搭配 PsycheCore 0.5.0，只有启用同步、允许插话且非模拟投递的 QQ 群可参与每十五天一次的存疑词询问。普通聊天、群静默和插话额度继续按原来的门控处理。
+- 同源 HTTP 和 SSE 在新版 DSH 使用宿主已认证的访问者，旧版通过 `connection.admit` 或 `connection.requestRejection` 检查。缺少认证服务时返回 503。
 
 ## 0.1.6 · 图片完整性和分段回复
 
@@ -20,7 +27,7 @@
 
 ## 群聊消息归属
 
-推荐配合 PsycheCore 0.4.2。同一人先发普通问题，紧接着单独 @ 其他人时，IM 会取消还没发出的对应候选。不会取消原本点名机器人或带引用的请求。无法识别作者的群消息独立处理，群号不会充当个人身份。
+推荐配合 PsycheCore 0.5.0。同一人先发普通问题，紧接着单独 @ 其他人时，IM 会取消还没发出的对应候选。不会取消原本点名机器人或带引用的请求。无法识别作者的群消息独立处理，群号不会充当个人身份。
 
 ## 群聊图片上下文
 
@@ -72,7 +79,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.1.6.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.2.0.tgz` 安装本地构建包。
 
 ### 联调测试
 

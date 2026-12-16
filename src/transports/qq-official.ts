@@ -12,6 +12,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { displayLabel } from '../room-names.ts';
+type AliasLookup = (externalId: string, room?: string, supplied?: string) => string | undefined;
 import type {
   ChannelCapabilities,
   CompanionInboundEnvelope,
@@ -148,12 +150,14 @@ export function normalizeQqInboundMessage(
   botId: string,
   botMentionIds: Set<string>,
   ownerOpenid: string,
-  aliasLookup?: (externalId: string) => string | undefined,
+  aliasLookup?: AliasLookup,
 ): CompanionInboundEnvelope | null {
   if (!rawMsg || typeof rawMsg !== 'object') return null;
-  const isGroup = rawMsg.kind === 'group' || Boolean(rawMsg.groupOpenid);
-  const authorId = rawMsg.author?.id ?? rawMsg.senderId ?? rawMsg.authorId ?? '';
-  const chatId = String(isGroup ? (rawMsg.groupOpenid ?? rawMsg.targetId ?? '') : authorId).trim();
+  const groupId = rawMsg.groupOpenid ?? rawMsg.group_openid ?? rawMsg.raw?.group_openid;
+  const isGroup = rawMsg.kind === 'group' || Boolean(groupId);
+  const authorId = rawMsg.author?.member_openid ?? rawMsg.author?.id ?? rawMsg.senderId ??
+    rawMsg.raw?.author?.member_openid ?? rawMsg.authorId ?? '';
+  const chatId = String(isGroup ? (groupId ?? rawMsg.targetId ?? '') : authorId).trim();
   const senderId = String(authorId).trim();
   if (!chatId || (!isGroup && !senderId)) return null;
 
@@ -166,7 +170,7 @@ export function normalizeQqInboundMessage(
     if (m?.is_you === true) {
       for (const candidate of ids) botMentionIds.add(candidate.trim());
     } else {
-      const label = String(m?.nickname ?? m?.username ?? '').trim();
+      const label = displayLabel(m?.member_nickname, m?.nickname, m?.username);
       for (const candidate of ids) {
         const cleanId = candidate.trim();
         if (label) mentionNameById.set(cleanId, label);
@@ -192,7 +196,8 @@ export function normalizeQqInboundMessage(
   let cleanText = rawContent
     .replace(/<@!?([^<>\s]+)>[ \t]*/gu, (_full, id: string) => {
       if (botMentionIds.has(id)) return '';
-      const resolved = mentionNameById.get(id) ?? aliasLookup?.(id);
+      const supplied = mentionNameById.get(id);
+      const resolved = displayLabel(aliasLookup?.(id, isGroup ? chatId : undefined, supplied), supplied);
       return resolved ? `@${resolved} ` : `@成员(${id.slice(0, 6)}) `;
     })
     .trim();
@@ -236,7 +241,15 @@ export function normalizeQqInboundMessage(
     !allMarkers.some(id => /^(all|everyone)$/i.test(id)) &&
     !(rawContent + rawOriginal).replace(markerRe, '').trim());
   const resolvedMessageId = String(rawMsg.messageId ?? rawMsg.replyTarget?.msgId ?? rawMsg.id ?? '').trim() || undefined;
-  const resolvedSenderName = String(rawMsg.author?.name ?? rawMsg.senderName ?? '').trim() || undefined;
+  // qqbot-nodejs maps username to author.name, but retains the full event in raw.
+  const card = isGroup ? displayLabel(rawMsg.raw?.author?.member_nickname, rawMsg.author?.member_nickname,
+    rawMsg.author?.memberNickname) : undefined;
+  const resolvedSenderName = card ?? displayLabel(rawMsg.author?.name, rawMsg.senderName,
+    rawMsg.author?.username, rawMsg.raw?.author?.username, rawMsg.raw?.author?.nickname);
+  const vocative = isGroup && !addressed && rawContent.match(
+    /^<@!?([^<>\s]+)>\s*([\p{L}\p{N}·_-]{2,12})[，,、]\s*[^<>]+$/u);
+  const addressedMember = vocative && !/^(all|everyone)$/i.test(vocative[1])
+    ? { id: vocative[1], name: vocative[2] } : undefined;
 
   return {
     platform: 'qq_official',
@@ -245,6 +258,8 @@ export function normalizeQqInboundMessage(
     conversationType: isGroup ? 'group' : 'direct',
     senderId,
     senderName: resolvedSenderName,
+    groupCardPresent: Boolean(card),
+    addressedMember,
     messageId: resolvedMessageId,
     messageIndex: typeof rawMsg.msgIdx === 'string' ? rawMsg.msgIdx.trim() || undefined : undefined,
     text: finalText,
@@ -252,7 +267,7 @@ export function normalizeQqInboundMessage(
     mentionsOtherOnly,
     peerMentionOnly,
     isOwner,
-    isThirdPartyBot: Boolean(rawMsg.author?.isBot ?? rawMsg.senderIsBot),
+    isThirdPartyBot: Boolean(rawMsg.author?.isBot || rawMsg.senderIsBot || rawMsg.author?.bot || rawMsg.raw?.author?.bot),
     replyToMessageId,
     replyToText,
     replyImages,
@@ -272,7 +287,7 @@ export class QqOfficialTransport implements ImTransport {
   private config: ImBotRecord;
   private readonly media: CompanionMediaPipeline;
   private readonly deps: QqSdkDependencies;
-  private readonly aliasLookup?: (externalId: string) => string | undefined;
+  private readonly aliasLookup?: AliasLookup;
   private readonly logger: { info?: (...a: any[]) => void; warn?: (...a: any[]) => void; error?: (...a: any[]) => void };
 
   private bot: QqSdkBotLike | null = null;
@@ -290,7 +305,7 @@ export class QqOfficialTransport implements ImTransport {
     readonly config: ImBotRecord;
     readonly media: CompanionMediaPipeline;
     readonly deps?: QqSdkDependencies;
-    readonly aliasLookup?: (externalId: string) => string | undefined;
+    readonly aliasLookup?: AliasLookup;
     readonly logger?: { info?: (...a: any[]) => void; warn?: (...a: any[]) => void; error?: (...a: any[]) => void };
   }) {
     this.botId = params.config.botId;

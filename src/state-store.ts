@@ -14,6 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { updateRoomName, type RoomName } from './room-names.ts';
+import type { CompanionInboundEnvelope } from './types.ts';
 import type {
   AliasRecord,
   ImBindingRecord,
@@ -27,6 +29,7 @@ export interface CompanionImPersistedState {
   bots: Record<string, ImBotRecord>;
   bindings: Record<string, ImBindingRecord>;
   aliases: Record<string, AliasRecord>;
+  roomNames: Record<string, RoomName>;
   stickers: Record<string, StickerRecord>;
   settings: {
     globalEnabled: boolean;
@@ -44,6 +47,7 @@ function defaultState(): CompanionImPersistedState {
     bots: {},
     bindings: {},
     aliases: {},
+    roomNames: {},
     stickers: {},
     settings: {
       globalEnabled: true,
@@ -90,6 +94,7 @@ export class CompanionImStateStore {
         bots: raw.bots && typeof raw.bots === 'object' ? raw.bots : base.bots,
         bindings: raw.bindings && typeof raw.bindings === 'object' ? raw.bindings : base.bindings,
         aliases: raw.aliases && typeof raw.aliases === 'object' ? raw.aliases : base.aliases,
+        roomNames: raw.roomNames && typeof raw.roomNames === 'object' ? raw.roomNames : {},
         stickers: raw.stickers && typeof raw.stickers === 'object' ? raw.stickers : base.stickers,
         settings: {
           ...base.settings,
@@ -205,6 +210,28 @@ export class CompanionImStateStore {
     this.rebuildIndex();
     this.save();
     return true;
+  }
+
+  roomName(bot: string, room: string, member: string): RoomName | undefined {
+    return this.state.roomNames[JSON.stringify([bot, room, member])];
+  }
+
+  observeRoomName(message: CompanionInboundEnvelope) {
+    const { botId, chatId } = message;
+    let dirty = false;
+    updateRoomName(message, id => this.roomName(botId, chatId, id), (id, row) => {
+      this.state.roomNames[JSON.stringify([botId, chatId, id])] = row;
+      dirty = true;
+    });
+    if (dirty) {
+      const names = this.state.roomNames;
+      const keys = Object.keys(names);
+      if (keys.length > 4096) {
+        for (const k of keys.sort((a, b) => names[a].at - names[b].at).slice(0, keys.length - 4096)) delete names[k];
+      }
+      this.save();
+    }
+    return this.roomName(botId, chatId, message.senderId);
   }
 
   listAliases(): AliasRecord[] {

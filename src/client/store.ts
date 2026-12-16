@@ -79,6 +79,8 @@ export interface ClientTimelineEntry {
   readonly source: 'qq_official' | 'onebot_v11' | 'dsh_web' | 'proactive_outbox' | 'local_debug';
   readonly senderId: string;
   readonly senderName: string;
+  readonly senderNameSource?: 'manual' | 'self' | 'card' | 'peers' | 'account' | 'fallback';
+  readonly groupCardPresent?: boolean;
   readonly conversationType: 'direct' | 'group';
   readonly directMentioned?: boolean;
   readonly text: string;

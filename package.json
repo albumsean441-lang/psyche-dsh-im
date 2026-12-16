@@ -1,6 +1,6 @@
 {
   "name": "dsh-companion-im",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "type": "module",
   "license": "AGPL-3.0-only",
   "description": "Psyche DSH IM connects QQ bot conversations to DeepSeek Harness sessions with image context, delivery receipts and an optional PsycheCore bridge.",
