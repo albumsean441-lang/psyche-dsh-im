@@ -258,7 +258,8 @@ export class CompanionMediaPipeline {
     };
   }
 
-  saveStickerBuffer(tag: string, buf: Buffer, originalName = 'sticker'): StickerRecord {
+  saveStickerBuffer(tag: string, buf: Buffer, originalName = 'sticker',
+    meta: Pick<StickerRecord, 'status' | 'source' | 'confidence' | 'tags' | 'edited'> = {}): StickerRecord {
     const cleanTag = tag.trim() || '未命名表情';
     const mimeType = sniffMimeType(buf, originalName);
     const id = `stk_${randomUUID().slice(0, 10)}`;
@@ -266,6 +267,8 @@ export class CompanionMediaPipeline {
     const localPath = join(this.store.stickerDir, fileName);
     writeFileSync(localPath, buf);
     const record: StickerRecord = {
+      ...meta,
+      digest: createHash('sha256').update(buf).digest('hex'),
       stickerId: id,
       tag: cleanTag,
       fileName,
@@ -335,9 +338,9 @@ export class CompanionMediaPipeline {
       const silkMod = await this.loadSilkWasm();
       if (silkMod && typeof silkMod.encode === 'function') {
         try {
-          const sampleRate = buf.readUInt32LE(24) || 24000;
-          const pcm = buf.subarray(44);
-          const encoded = await silkMod.encode(pcm, sampleRate);
+          // WAV may contain LIST, extended fmt or other chunks before data.
+          // silk-wasm reads the full WAV header and determines the sample rate.
+          const encoded = await silkMod.encode(buf, 0);
           const silkBytes = Buffer.from(encoded.data ?? encoded);
           const hash = createHash('sha256').update(silkBytes).digest('hex').slice(0, 16);
           const silkPath = join(this.store.mediaDir, `${hash}.silk`);

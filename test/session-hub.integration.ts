@@ -9,6 +9,7 @@ import { createCompanionImHttpHandler } from '../src/api/http-routes.ts';
 import { CompanionSessionHub } from '../src/hub/session-hub.ts';
 import { CompanionSseBus } from '../src/hub/sse-bus.ts';
 import { CompanionImStateStore } from '../src/state-store.ts';
+import { parseMediaConfig } from '../src/multimodal.ts';
 import type { ImTransport, TransportSendResult, TransportSendTarget, TransportStatusSnapshot } from '../src/transports/interface.ts';
 import { CompanionMediaPipeline } from '../src/transports/media-pipeline.ts';
 import { QQ_OFFICIAL_CAPABILITIES, type CompanionInboundEnvelope, type OutboundSegment } from '../src/types.ts';
@@ -67,6 +68,10 @@ class MockTransport implements ImTransport {
       providerMessageId: `qq_proactive_${this.sentProactive.length}`,
       usedPassiveWindow: false,
     };
+  }
+
+  receive(message: CompanionInboundEnvelope) {
+    for (const listener of this.inboundListeners) listener(message);
   }
 
   onInbound(listener: (envelope: CompanionInboundEnvelope) => void): () => void {
@@ -175,6 +180,9 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
     transportFactory: () => mockTransport,
     debounceWindowMs: 0,
     pacingScale: 0,
+    mediaFetch: async () => new Response(JSON.stringify({ choices: [{ message: {
+      content: JSON.stringify({ isSticker: true, shareable: true, tags: ['点赞'], confidence: 0.98 }),
+    } }] })),
     logger: { info: () => {}, warn: () => {}, error: () => {} },
   });
 
@@ -264,6 +272,20 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
     });
     assert.equal(grpRes.entry?.status, 'skipped');
     assert.equal(followups.length, followupsBeforeGroup, 'Silent group gate must NOT wake main LLM');
+    // A real transport callback may collect a sticker without bypassing the
+    // existing mention-only gate or calling the main conversational model.
+    const oldConfig = store.getMediaConfig();
+    store.saveMediaConfig(parseMediaConfig(oldConfig, { visionModel: 'vision',
+      chatUrl: 'https://test.invalid/chat', collectGroups: ['bot_1:group:GROUP_1'] }, ['bot_1:group:GROUP_1']));
+    const image = media.saveMediaBuffer(Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'));
+    mockTransport.receive({ platform: 'qq_official', botId: 'bot_1', chatId: 'GROUP_1',
+      conversationType: 'group', senderId: 'STRANGER_9', messageId: 'inbound-sticker', text: '',
+      directMentioned: false, attachments: [{ kind: 'image', localPath: image.localPath }] });
+    await hub.stickers.idle();
+    assert.equal(store.findStickerByTag('点赞', 'group')?.source, 'group');
+    assert.equal(store.findStickerByTag('点赞', 'direct'), null);
+    assert.equal(followups.length, followupsBeforeGroup);
+    store.saveMediaConfig(oldConfig);
     const grpSession = createdSessions.find((s) => s.agentPreset === 'companion-social');
     assert.ok(grpSession, 'Group binding must use zero-tool companion-social preset');
     // Auto-learned alias from QQ senderName

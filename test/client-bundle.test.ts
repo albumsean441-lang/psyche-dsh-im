@@ -139,6 +139,8 @@ test('lib/client.js loads via DSH __ModuleLoader__, registers all 6 slots cleanl
     React.createElement(registeredSlots.get('main:companion-im')!.component, {}),
   );
   assert.ok(workbenchHtml.includes('伴侣 IM · QQ 官方接入与会话中枢'));
+  assert.ok(workbenchHtml.includes('多模态'));
+  assert.ok(workbenchHtml.includes('社会学习'));
 
   const iconHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(registeredSlots.get('sidebar.panellist:companion-im')!.component, { size: 18, active: true }),

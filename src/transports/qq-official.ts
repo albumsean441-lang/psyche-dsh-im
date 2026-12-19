@@ -12,6 +12,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { validMember } from '../social.ts';
 import { displayLabel } from '../room-names.ts';
 type AliasLookup = (externalId: string, room?: string, supplied?: string) => string | undefined;
 import type {
@@ -30,6 +31,10 @@ import type {
   TransportStatusSnapshot,
 } from './interface.ts';
 import type { CompanionMediaPipeline } from './media-pipeline.ts';
+
+function escapeMention(text: string) {
+  return text.replace(/<(?=\s*(?:qqbot-at|@))/giu, '＜').replace(/@(everyone|all|全体成员)/giu, '＠$1');
+}
 
 const MARKDOWN_REJECTION_BIZ_CODES = new Set([40_034_090]);
 const QUOTA_BIZ_CODES = new Set([40_093_002, 22009, 304023, 304045]);
@@ -236,6 +241,22 @@ export function normalizeQqInboundMessage(
   const finalText = cleanText || (voiceAsr ? `[语音转写] ${voiceAsr}` : '');
 
   const isOwner = Boolean(senderId && ownerOpenid && (ownerOpenid === '*' || senderId === ownerOpenid));
+  const single = mentions.length === 1 && mentions[0]?.scope !== 'all' ? mentions[0] : null;
+  const member = single?.member_openid;
+  const original = (rawOriginal || rawContent).trim();
+  const prefix = original.match(/^<@!?([^<>\s]+)>[ \t]*/u);
+  const body = original.slice(prefix?.[0].length ?? 0);
+  const singleBody = !/[<>\r\n@]/.test(body) && !attachments.length && !replyToMessageId;
+  const botFlag = rawMsg.raw?.author?.bot ?? rawMsg.senderIsBot ?? rawMsg.author?.isBot ?? rawMsg.author?.bot;
+  const qqEvent = isGroup ? {
+    authorBot: typeof botFlag === 'boolean' ? botFlag : undefined,
+    selfOnly: singleBody && addressed && !otherMarkerPresent && !otherMentionObjPresent &&
+      (single?.is_you === true || (!mentions.length && rawMsg.rawEventType === 'GROUP_AT_MESSAGE_CREATE')),
+    otherMember: !addressed && single && validMember(member) && !botMentionIds.has(member) &&
+      (!prefix || [member, single.id, single.user_openid].includes(prefix[1])) ? member : undefined,
+    body: singleBody ? body : '',
+    time: Date.parse(rawMsg.timestamp),
+  } : undefined;
   const peerMentionOnly = Boolean(senderId && mentionsOtherOnly && !replyToMessageId && !replyImages?.length &&
     !attachments.length && !mentions.some((m: any) => m?.scope === 'all') &&
     !allMarkers.some(id => /^(all|everyone)$/i.test(id)) &&
@@ -260,6 +281,7 @@ export function normalizeQqInboundMessage(
     senderName: resolvedSenderName,
     groupCardPresent: Boolean(card),
     addressedMember,
+    ...(qqEvent ? { qqEvent } : {}),
     messageId: resolvedMessageId,
     messageIndex: typeof rawMsg.msgIdx === 'string' ? rawMsg.msgIdx.trim() || undefined : undefined,
     text: finalText,
@@ -557,6 +579,7 @@ export class QqOfficialTransport implements ImTransport {
     msgSeq: number,
   ): Promise<any> {
     if (!this.bot) throw new Error('QQ bot not connected');
+    if (sdkTarget.scope === 'group') text = escapeMention(text);
     if (typeof this.bot.send === 'function') {
       return this.bot.send({
         target: sdkTarget,
@@ -566,6 +589,23 @@ export class QqOfficialTransport implements ImTransport {
       });
     }
     return this.bot.sendText(sdkTarget, text);
+  }
+
+  async sendGroupCommand(group: string, replyId: string, member: string, command: string): Promise<boolean> {
+    if (!this.config.markdownEnabled || this.state !== 'connected' || !this.bot?.send || !group || !replyId ||
+        !validMember(member) || this.botMentionIds.has(member) || !/^[\p{Script=Han}a-zA-Z0-9 /!#*+-]{1,36}$/u.test(command)) return false;
+    try {
+      await this.bot.send({
+        target: { scope: 'group', targetId: group, msgId: replyId },
+        msgType: 2,
+        markdown: { content: '<qqbot-at-user id="' + member + '" /> ' + command },
+        extra: { msg_seq: nextMsgSeqBase() & 0xffff },
+      });
+      return true;
+    } catch {
+      // An ambiguous network result spends the request. No text or proactive retry.
+      return false;
+    }
   }
 
   async sendSegment(
@@ -588,7 +628,7 @@ export class QqOfficialTransport implements ImTransport {
             const res = await this.bot.send!({
               target: sdkTarget,
               msgType: 2,
-              markdown: { content: segment.text },
+              markdown: { content: sdkTarget.scope === 'group' ? escapeMention(segment.text) : segment.text },
               extra: { msg_seq: msgSeq },
             });
             return { ok: true, providerMessageId: this.extractMsgId(res), usedPassiveWindow };
@@ -647,12 +687,15 @@ export class QqOfficialTransport implements ImTransport {
           audioBase64: segment.audioBase64,
           mimeType: segment.mimeType,
         });
+        signal?.throwIfAborted();
         if (prepared.ok && prepared.localPath && typeof this.bot.sendVoice === 'function') {
           try {
             const res = await this.bot.sendVoice(sdkTarget, { localPath: prepared.localPath });
             return { ok: true, providerMessageId: this.extractMsgId(res), usedPassiveWindow };
           } catch (voiceErr) {
-            // Official QQ voice failure degrades gracefully to text so reply is never lost
+            signal?.throwIfAborted();
+            if (segment.textAlreadySent) throw voiceErr;
+            // Only a voice-only reply needs a second chance as plain text.
             const plainRes = await this.sendPlain(sdkTarget, segment.text, (msgSeq + 1) & 0xffff);
             return {
               ok: true,
@@ -663,6 +706,7 @@ export class QqOfficialTransport implements ImTransport {
             };
           }
         }
+        if (segment.textAlreadySent) return { ok: false, usedPassiveWindow: false, errorCode: 'upstream_error', errorMessage: '语音不可用，保留已发文字' };
         const res = await this.sendPlain(sdkTarget, segment.text, msgSeq);
         return { ok: true, providerMessageId: this.extractMsgId(res), usedPassiveWindow, degradedToText: true };
       }

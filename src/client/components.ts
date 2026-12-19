@@ -4,6 +4,8 @@
  */
 
 import * as React from 'react';
+import { canSendSticker } from '../multimodal.ts';
+import { StickerGallery } from './media.ts';
 import {
   imStore,
   type ClientAlias,
@@ -178,7 +180,7 @@ export function TimelineBubbleList(props: {
             );
           }),
           entry.errorText
-            ? h('div', { style: { fontSize: 11, color: '#f87171' } }, `错误：${entry.errorText}`)
+            ? h('div', { style: { fontSize: 11, color: entry.status === 'sent' ? 'inherit' : '#f87171' } }, entry.errorText)
             : null,
         ),
       );
@@ -197,6 +199,7 @@ export function ImComposerBar(props: {
   const [mode, setMode] = React.useState<'to_agent' | 'direct_qq' | 'simulate_inbound'>('to_agent');
   const [deliverToQq, setDeliverToQq] = React.useState(Boolean(props.binding?.syncEnabled));
   const [showStickers, setShowStickers] = React.useState(false);
+  const available = props.stickers.filter(sticker => canSendSticker(sticker, props.binding?.conversationType));
   const [sending, setSending] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -254,12 +257,12 @@ export function ImComposerBar(props: {
       ? h(
           'div',
           { className: 'cim-card', style: { padding: 8, maxHeight: 150, overflowY: 'auto' } },
-          props.stickers.length === 0
+          available.length === 0
             ? h('div', { className: 'cim-muted-text' }, '表情库为空，请在「伴侣 IM 工作台 → 表情包库」上传常用表情。')
             : h(
                 'div',
                 { className: 'cim-sticker-grid' },
-                props.stickers.map((stk) =>
+                available.map((stk) =>
                   h(
                     'button',
                     {
@@ -806,8 +809,7 @@ export function AliasesAndStickersPanel(props: {
   const [extId, setExtId] = React.useState('');
   const [nickname, setNickname] = React.useState('');
   const [isOwner, setIsOwner] = React.useState(false);
-  const [stkTag, setStkTag] = React.useState('');
-  const stkFileRef = React.useRef<HTMLInputElement | null>(null);
+
 
   const handleAddAlias = async () => {
     if (!extId.trim() || !nickname.trim()) return;
@@ -822,24 +824,12 @@ export function AliasesAndStickersPanel(props: {
     setIsOwner(false);
   };
 
-  const handleUploadSticker = (ev: React.ChangeEvent<HTMLInputElement>) => {
-    const file = ev.target.files?.[0];
-    ev.target.value = '';
-    if (!file) return;
-    const tag = stkTag.trim() || file.name.replace(/\.[^.]+$/, '');
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataBase64 = typeof reader.result === 'string' ? reader.result : '';
-      if (dataBase64) {
-        void imStore.uploadSticker({ tag, dataBase64, fileName: file.name }).then(() => setStkTag(''));
-      }
-    };
-    reader.readAsDataURL(file);
-  };
+
 
   return h(
     'div',
-    { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 } },
+    { className: 'cim-assets-layout' },
+    h(StickerGallery, { items: props.stickers }),
     h(
       'div',
       { className: 'cim-card' },
@@ -871,40 +861,6 @@ export function AliasesAndStickersPanel(props: {
           },
           h('span', null, `${a.nickname} (${a.externalId.slice(0, 12)}…) `, a.isOwner ? h('span', { className: 'cim-tag ok' }, '主人') : null),
           h('button', { type: 'button', className: 'cim-btn sm danger', onClick: () => void imStore.deleteAlias(a.key) }, '删除'),
-        ),
-      ),
-    ),
-    h(
-      'div',
-      { className: 'cim-card' },
-      h('div', { className: 'cim-card-title' }, `表情包库 (${props.stickers.length}) · Phase 1/2 复用`),
-      h(
-        'div',
-        { className: 'cim-muted-text' },
-        '上传表情包并打标签（例如「开心」「摸摸」「无语」）。不仅可在前端 IM 一键发送，模型回复含 [表情:开心] 或未来 psyche-core Phase 2 语义匹配均可直接通过 QQ 发出！',
-      ),
-      h(
-        'div',
-        { style: { display: 'flex', gap: 6 } },
-        h('input', { className: 'cim-input', style: { flex: 1 }, placeholder: '表情标签（如 开心 / 抱抱）', value: stkTag, onChange: (e: any) => setStkTag(e.target.value) }),
-        h('button', { type: 'button', className: 'cim-btn sm primary', onClick: () => stkFileRef.current?.click() }, '上传图片'),
-        h('input', { ref: stkFileRef, type: 'file', accept: 'image/*', style: { display: 'none' }, onChange: handleUploadSticker }),
-      ),
-      h(
-        'div',
-        { className: 'cim-sticker-grid' },
-        props.stickers.map((s) =>
-          h(
-            'div',
-            { key: s.stickerId, className: 'cim-sticker-tile' },
-            h('img', { src: s.assetUrl, alt: s.tag }),
-            h('span', { style: { fontSize: 11 } }, s.tag),
-            h(
-              'button',
-              { type: 'button', className: 'cim-btn sm danger', style: { padding: '1px 6px', fontSize: 10 }, onClick: () => void imStore.deleteSticker(s.stickerId) },
-              '删',
-            ),
-          ),
         ),
       ),
     ),

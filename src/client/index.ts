@@ -21,6 +21,8 @@ import {
   useImStore,
 } from './components.ts';
 import { imStore } from './store.ts';
+import { SocialPanel } from './social.ts';
+import { MultimodalPanel } from './media.ts';
 import { installCompanionImStyles } from './styles.ts';
 
 const h = React.createElement;
@@ -488,7 +490,7 @@ export function SessionImRightPane(props: { readonly sessionId?: string }) {
 
 export function CompanionImWorkbenchPage() {
   const state = useImStore();
-  const [tab, setTab] = React.useState<'im' | 'bots' | 'assets' | 'system'>('im');
+  const [tab, setTab] = React.useState<'im' | 'bots' | 'assets' | 'media' | 'social' | 'system'>('im');
   const [selectedSessionId, setSelectedSessionId] = React.useState<string>('');
   const [editingWbTitle, setEditingWbTitle] = React.useState(false);
   const [wbTitleDraft, setWbTitleDraft] = React.useState('');
@@ -534,6 +536,8 @@ export function CompanionImWorkbenchPage() {
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'im' ? 'primary' : ''}`, onClick: () => setTab('im') }, `实时 IM (${state.bindings.length})`),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'bots' ? 'primary' : ''}`, onClick: () => setTab('bots') }, `QQ 扫码与机器人 (${state.bots.length})`),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'assets' ? 'primary' : ''}`, onClick: () => setTab('assets') }, '表情包与别名库'),
+        h('button', { type: 'button', className: `cim-btn sm ${tab === 'media' ? 'primary' : ''}`, onClick: () => setTab('media') }, '多模态'),
+        h('button', { type: 'button', className: `cim-btn sm ${tab === 'social' ? 'primary' : ''}`, onClick: () => setTab('social') }, '社会学习'),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'system' ? 'primary' : ''}`, onClick: () => setTab('system') }, '全局设置与健康'),
       ),
     ),
@@ -692,6 +696,10 @@ export function CompanionImWorkbenchPage() {
         )
       : tab === 'bots'
         ? h('div', { className: 'cim-scroll-page' }, h(QrAndBotPanel, { bots: state.bots, qrSession: state.qrSession }))
+        : tab === 'social'
+          ? h('div', { className: 'cim-scroll-page' }, h(SocialPanel))
+        : tab === 'media'
+          ? h('div', { className: 'cim-scroll-page' }, h(MultimodalPanel, { bindings: state.bindings, dryRun: state.settings.globalDryRun }))
         : tab === 'assets'
           ? h('div', { className: 'cim-scroll-page' }, h(AliasesAndStickersPanel, { aliases: state.aliases, stickers: state.stickers }))
           : h(

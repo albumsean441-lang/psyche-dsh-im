@@ -11,6 +11,7 @@
 import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CompanionSessionHub } from '../hub/session-hub.ts';
+import { parseMediaConfig, publicMediaConfig } from '../multimodal.ts';
 
 const MAX_JSON_BODY_BYTES = 12 * 1024 * 1024; // 12 MiB
 
@@ -61,7 +62,7 @@ export function createCompanionImHttpHandler(
         sendJson(res, 200, {
           ok: true,
           plugin: 'dsh-companion-im',
-          version: '0.2.0',
+          version: '0.3.0',
           bridgeConnected: Boolean(bridge),
           bridgeVersion: bridge?.pluginVersion ?? null,
           botsCount: hub.store.listBots().length,
@@ -328,31 +329,47 @@ export function createCompanionImHttpHandler(
         return;
       }
 
+      if ((method === 'GET' || method === 'PATCH') && subPath === '/social') {
+        if (method === 'PATCH') hub.social.review(await readJsonBody(req));
+        sendJson(res, 200, { ok: true, groups: hub.social.list() });
+        return;
+      }
+
+      // ---------- Vision, translations and voice. No credentials in bootstrap/SSE. ----------
+      if ((method === 'GET' || method === 'PATCH') && subPath === '/multimodal') {
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const groups = hub.store.listBindings().filter(b => b.conversationType === 'group' && b.platform === 'qq_official');
+          const config = parseMediaConfig(hub.store.getMediaConfig(), body, groups.map(b => b.bindingKey));
+          hub.cancelMediaRequests();
+          hub.store.saveMediaConfig(config);
+          hub.sse.publish('settings_updated', { settings: hub.store.getSettings() });
+        }
+        sendJson(res, 200, { ok: true, config: publicMediaConfig(hub.store.getMediaConfig()), stats: hub.stickers.stats });
+        return;
+      }
+
       // ---------- Sticker Library & Media Assets ----------
       if (method === 'POST' && subPath === '/stickers') {
         const body = await readJsonBody(req);
-        const tag = String(body.tag ?? '').trim();
-        const dataBase64 = String(body.dataBase64 ?? '').trim();
-        if (!tag || !dataBase64) {
-          sendJson(res, 400, { ok: false, error: 'tag 和 dataBase64 不能为空' });
-          return;
-        }
-        const buf = Buffer.from(dataBase64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-        if (buf.length === 0) {
-          sendJson(res, 400, { ok: false, error: '空的图片数据' });
-          return;
-        }
-        const sticker = hub.media.saveStickerBuffer(tag, buf, String(body.fileName ?? `${tag}.png`));
-        const withUrl = {
-          ...sticker,
-          assetUrl: `/api/companion-im/assets/stickers/${encodeURIComponent(sticker.fileName)}`,
-        };
-        hub.sse.publish('stickers_updated', { sticker: withUrl });
-        sendJson(res, 200, { ok: true, sticker: withUrl });
+        const buf = Buffer.from(String(body.dataBase64 ?? '').replace(/^data:[^;]+;base64,/, ''), 'base64');
+        const result = await hub.stickers.upload(buf, body.tags ?? body.tag);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const suggestion = subPath.match(/^\/stickers\/([^/]+)\/suggest$/);
+      if (method === 'POST' && suggestion) {
+        sendJson(res, 200, { ok: true, tags: await hub.stickers.suggest(decodeURIComponent(suggestion[1])) });
         return;
       }
 
       const stickerDeleteMatch = subPath.match(/^\/stickers\/([^/]+)$/);
+      if (method === 'PATCH' && stickerDeleteMatch) {
+        const sticker = hub.stickers.edit(decodeURIComponent(stickerDeleteMatch[1]), await readJsonBody(req));
+        sendJson(res, 200, { ok: true, sticker });
+        return;
+      }
       if (method === 'DELETE' && stickerDeleteMatch) {
         const stickerId = decodeURIComponent(stickerDeleteMatch[1]);
         const deleted = hub.store.deleteSticker(stickerId);
@@ -441,9 +458,15 @@ export function createCompanionImHttpHandler(
         if (typeof body.globalEnabled === 'boolean') patch.globalEnabled = body.globalEnabled;
         if (typeof body.globalDryRun === 'boolean') patch.globalDryRun = body.globalDryRun;
         if (typeof body.defaultSyncDshToQq === 'boolean') patch.defaultSyncDshToQq = body.defaultSyncDshToQq;
-        if (typeof body.ttsEnabled === 'boolean') patch.ttsEnabled = body.ttsEnabled;
-        if (typeof body.ttsEndpointUrl === 'string') patch.ttsEndpointUrl = body.ttsEndpointUrl.trim();
-        if (typeof body.ttsVoice === 'string') patch.ttsVoice = body.ttsVoice.trim();
+        if ('ttsEnabled' in body || 'ttsEndpointUrl' in body || 'ttsVoice' in body) {
+          const legacy = {
+            ...('ttsEnabled' in body ? { speechEnabled: body.ttsEnabled } : {}),
+            ...('ttsEndpointUrl' in body ? { speechUrl: body.ttsEndpointUrl } : {}),
+            ...('ttsVoice' in body ? { voice: body.ttsVoice } : {}),
+          };
+          hub.store.saveMediaConfig(parseMediaConfig(hub.store.getMediaConfig(), legacy, []));
+        }
+        hub.cancelMediaRequests();
         const settings = hub.store.updateSettings(patch as any);
         hub.sse.publish('settings_updated', { settings });
         sendJson(res, 200, { ok: true, settings });

@@ -76,6 +76,14 @@ export interface CompanionInboundEnvelope {
   readonly peerMentionOnly?: boolean;
   readonly isOwner?: boolean;
   readonly isThirdPartyBot?: boolean;
+  /** Transport-only evidence. Never derive authorization from displayed names or text. */
+  readonly qqEvent?: {
+    readonly authorBot?: boolean;
+    readonly selfOnly: boolean;
+    readonly otherMember?: string;
+    readonly body: string;
+    readonly time: number;
+  };
   readonly replyToMessageId?: string;
   readonly replyToText?: string;
   readonly replyImages?: readonly InboundMediaAttachment[];
@@ -118,6 +126,7 @@ export type OutboundSegment =
       readonly mimeType?: string;
       readonly voiceId?: string;
       readonly emotion?: string;
+      readonly textAlreadySent?: boolean;
       readonly delayMs: number;
     }
   | {
@@ -290,6 +299,12 @@ export interface AliasRecord {
 
 export interface StickerRecord {
   readonly stickerId: string;
+  readonly tags?: readonly string[];
+  readonly source?: 'upload' | 'group';
+  readonly status?: 'ready' | 'pending';
+  readonly confidence?: number;
+  readonly digest?: string;
+  readonly edited?: boolean;
   readonly tag: string;
   readonly fileName: string;
   readonly localPath: string;

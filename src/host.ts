@@ -86,6 +86,11 @@ export function apply(ctx: DshHostContextLike & Record<string, any>, rawConfig: 
     if (typeof offService === 'function') cleanups.push(offService);
   }
 
+  hub.social.mount(safeGet(ctx, 'tools'));
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['tools'], (subCtx: any) => { hub.social.mount(safeGet(subCtx, 'tools')); });
+  }
+
   // Register same-origin HTTP + SSE routes on DSH `ctx.webServer`
   const httpHandler = createCompanionImHttpHandler(hub);
   let webMounted = false;

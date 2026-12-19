@@ -206,6 +206,18 @@ test('QqOfficialTransport enforces passive cap, Markdown 40034090 fallback, voic
     assert.equal(sendCalls[1].payload.msgType, 0);
     assert.equal(sendCalls[1].payload.target.msgId, 'in_1');
 
+    const start = sendCalls.length;
+    assert.equal(await transport.sendGroupCommand('G1', 'ask', 'peer', '/tq 杭州'), false);
+    assert.equal(await transport.sendGroupCommand('G1', 'ask', 'BOT_UID', '/help'), false);
+    assert.equal(await transport.sendGroupCommand('G1', 'ask', 'unsafe"', '/help'), false);
+    assert.equal(sendCalls.length, start + 1);
+    assert.deepEqual(sendCalls[start].payload.target, { scope: 'group', targetId: 'G1', msgId: 'ask' });
+    assert.equal(sendCalls[start].payload.markdown.content, '<qqbot-at-user id="peer" /> /tq 杭州');
+    await transport.sendSegment({ conversationType: 'group', chatId: 'G1', passiveMsgId: 'in_2' },
+      { kind: 'text', index: 0, text: '<qqbot-at-user id="peer" /> <@!peer> @everyone', delayMs: 0 });
+    assert.doesNotMatch(sendCalls[start + 1].payload.markdown.content, /<|@everyone/);
+    assert.doesNotMatch(sendCalls[start + 2].payload.content, /<|@everyone/);
+
     // 2. Passive cap exhausted (C2C max 4) drops msgId automatically (switches to proactive)
     const r2 = await transport.sendSegment(
       { conversationType: 'direct', chatId: 'U1', passiveMsgId: 'in_1', passiveRepliesUsed: 4, preferMarkdown: false },
@@ -231,6 +243,15 @@ test('QqOfficialTransport enforces passive cap, Markdown 40034090 fallback, voic
     assert.equal(r4.ok, true);
     assert.equal(r4.degradedToText, true);
     assert.equal(sendCalls[sendCalls.length - 1].payload.content, '晚安啦');
+
+    const before = sendCalls.length;
+    const dual = await transport.sendSegment(
+      { conversationType: 'direct', chatId: 'U1', passiveMsgId: 'in_1', passiveRepliesUsed: 2 },
+      { kind: 'voice', index: 1, text: '已经发送的文字', delayMs: 0, textAlreadySent: true,
+        audioBase64: Buffer.from('#!SILK_V3 mock audio').toString('base64'), mimeType: 'audio/silk' },
+    );
+    assert.equal(dual.ok, false);
+    assert.equal(sendCalls.length, before, 'an optional voice failure never repeats text');
 
     // 4. Error classification covers quota, rate limit, proactive refusal
     assert.equal(classifyQqApiError({ bizCode: 40093002, message: 'quota' }).code, 'quota_exhausted');

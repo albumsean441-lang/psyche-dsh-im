@@ -16,6 +16,7 @@
  *   - Pre-built sticker/image/voice pipeline ready for Phase 2 (`psyche-core` ①②④)
  */
 
+import { SocialTools } from './social-tools.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -47,7 +48,6 @@ import type {
   PsycheCompanionBridgeLike,
   PublicImBotRecord,
   RichDeliveryPlan,
-  StickerRecord,
   TimelineBubble,
 } from '../types.ts';
 import {
@@ -57,6 +57,10 @@ import {
 } from '../types.ts';
 import type { CompanionSseBus } from './sse-bus.ts';
 import { buildPromptMedia } from './prompt-media.ts';
+import { canSendSticker } from '../multimodal.ts';
+import { MediaModels } from './media-models.ts';
+import { StickerLibrary, stickerView } from './sticker-library.ts';
+import { chooseSpeech, synthesize } from './speech.ts';
 
 const WORKSPACE_TITLE = 'Companion · IM';
 const SOURCE_KIND = 'companion-im';
@@ -107,6 +111,7 @@ export interface CompanionSessionHubOptions {
   readonly bridge?: PsycheCompanionBridgeLike | null;
   readonly qqSdkDeps?: QqSdkDependencies;
   readonly transportFactory?: (bot: ImBotRecord) => ImTransport;
+  readonly mediaFetch?: typeof fetch;
   /** Override burst debounce window in ms (0 disables delay; useful for tests). */
   readonly debounceWindowMs?: number;
   /** Scale outbound bubble pacing delays (e.g. 0 or 0.01 in tests). */
@@ -171,6 +176,16 @@ export class CompanionSessionHub {
   readonly media: CompanionMediaPipeline;
   readonly sse: CompanionSseBus;
   readonly qrLogin: QqQrLoginManager;
+  readonly social: SocialTools;
+  readonly stickers: StickerLibrary;
+  private readonly models: MediaModels;
+  private mediaPolicy = new AbortController();
+
+  cancelMediaRequests() {
+    this.mediaPolicy.abort();
+    this.mediaPolicy = new AbortController();
+    this.stickers.cancel();
+  }
 
   private readonly dshCtx?: DshHostContextLike;
   private readonly explicitBridge?: PsycheCompanionBridgeLike | null;
@@ -202,8 +217,13 @@ export class CompanionSessionHub {
     this.store = options.store;
     this.media = options.media;
     this.sse = options.sse;
+    this.models = new MediaModels(options.mediaFetch);
+    this.stickers = new StickerLibrary(this.store, this.media, this.models,
+      () => this.sse.publish('stickers_updated', {}));
     this.dshCtx = options.dshCtx;
     this.explicitBridge = options.bridge;
+    this.social = new SocialTools({ store: this.store, bridge: () => this.resolveBridge(),
+      agent: session => this.resolveLiveAgent(session), live: id => this.transports.get(id) });
     this.qqSdkDeps = options.qqSdkDeps;
     this.transportFactory = options.transportFactory;
     this.debounceWindowMsOverride = options.debounceWindowMs;
@@ -323,6 +343,8 @@ export class CompanionSessionHub {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.mediaPolicy.abort();
+    this.stickers.close();
     for (const burst of this.pendingBursts.values()) {
       if (burst.timer) clearTimeout(burst.timer);
     }
@@ -343,6 +365,7 @@ export class CompanionSessionHub {
     this.transports.clear();
     this.transportCleanup.clear();
     await Promise.all(stops);
+    this.social.dispose();
     this.sse.dispose();
   }
 
@@ -440,7 +463,11 @@ export class CompanionSessionHub {
           logger: this.logger,
         });
     const offInbound = transport.onInbound((env) => {
-      void this.handleInboundEnvelope(env);
+      if (this.disposed || env.botId !== bot.botId || this.transports.get(bot.botId) !== transport ||
+          this.social.accept(env)) return;
+      const { qqEvent: _transportEvidence, ...message } = env;
+      this.stickers.observe(message);
+      void this.handleInboundEnvelope(message);
     });
     const offStatus = transport.onStatus((status: TransportStatusSnapshot) => {
       const latest = this.store.getBot(bot.botId);
@@ -988,6 +1015,7 @@ export class CompanionSessionHub {
         directMentioned: Boolean(envelope.directMentioned),
         isThirdPartyBot: Boolean(envelope.isThirdPartyBot),
         sentAt: envelope.receivedAtIso,
+        stickerHint: this.stickers.hint(envelope.conversationType),
       })}</dsh_im_source>`,
     );
     const media = await buildPromptMedia({
@@ -1262,7 +1290,7 @@ export class CompanionSessionHub {
 
   // ---------- Outbound Planning, Sticker/Voice Resolution, Pacing & Interruption ----------
 
-  private expandStickerDirectives(segments: readonly OutboundSegment[]): OutboundSegment[] {
+  private expandStickerDirectives(segments: readonly OutboundSegment[], room: string | undefined, budget: number): OutboundSegment[] {
     const out: OutboundSegment[] = [];
     for (const seg of segments) {
       if (seg.kind !== 'text') {
@@ -1285,8 +1313,8 @@ export class CompanionSessionHub {
           });
         }
         const tag = m[1].trim();
-        const found = this.store.findStickerByTag(tag);
-        out.push({
+        const found = this.store.findStickerByTag(tag, room);
+        if (found && !out.some(s => s.kind === 'sticker')) out.push({
           kind: 'sticker',
           index: out.length,
           stickerId: found?.stickerId,
@@ -1305,7 +1333,13 @@ export class CompanionSessionHub {
         }
       }
     }
-    return out;
+    if (!out.length || out.length > budget) {
+      // Keep the original text budget even if one sticker would split a bubble in two.
+      const plain = segments.map(s => s.kind === 'text' ? { ...s, text: s.text.replace(STICKER_DIRECTIVE_RE, '').trim() } : s)
+        .filter(s => s.kind !== 'text' || s.text);
+      return plain.length ? plain : [...segments];
+    }
+    return out.map((s, index) => ({ ...s, index }));
   }
 
   private capabilitiesForBinding(binding: ImBindingRecord | null): ChannelCapabilities {
@@ -1355,7 +1389,13 @@ export class CompanionSessionHub {
       };
     }
 
-    const segments = this.expandStickerDirectives(plan.segments);
+    const group = binding?.conversationType === 'group';
+    const cap = group ? capabilities.maxPassiveBubblesGroup : capabilities.maxPassiveBubblesPrivate;
+    const passiveWindowMs = group ? capabilities.passiveWindowGroupMs : capabilities.passiveWindowPrivateMs;
+    const passiveFresh = Boolean(binding?.lastPassiveMsgId && binding.lastPassiveMsgAt &&
+      Date.now() - binding.lastPassiveMsgAt < passiveWindowMs);
+    const budget = Math.max(0, cap - (passiveFresh ? binding?.lastPassiveUsedCount ?? 0 : 0));
+    const segments = this.expandStickerDirectives(plan.segments, binding?.conversationType, budget);
     const initialBubbles: TimelineBubble[] = segments.map((s) => this.segmentToBubble(s, false));
 
     const wantExternalSend = Boolean(
@@ -1401,20 +1441,48 @@ export class CompanionSessionHub {
     let failedCode: string | null = null;
     let passiveUsed = binding?.lastPassiveUsedCount ?? 0;
 
-    // Validate whether passive msg_id window is still fresh
-    const passiveWindowMs =
-      binding?.conversationType === 'group'
-        ? capabilities.passiveWindowGroupMs
-        : capabilities.passiveWindowPrivateMs;
-    const passiveFresh = Boolean(
-      binding?.lastPassiveMsgId &&
-        binding.lastPassiveMsgAt &&
-        Date.now() - binding.lastPassiveMsgAt < passiveWindowMs,
-    );
-
+    const mediaConfig = this.store.getMediaConfig();
+    const policy = this.mediaPolicy.signal;
+    const speech = binding && wantExternalSend && !effectiveDryRun && bot?.enabled &&
+      transport?.getStatus().state === 'connected' && (capabilities.supportsVoiceAudio || capabilities.supportsVoiceSilk)
+      ? chooseSpeech(mediaConfig, segments, binding.conversationType, budget) : undefined;
+    // This index is assigned once. The optional final voice cannot schedule itself again.
+    const voiceAt = speech?.both ? segments.length : speech?.first;
+    let mediaNotice: string | undefined;
     try {
-      for (let i = 0; i < segments.length; i++) {
+      // In dual mode text goes out immediately. Synthesize only after all ordinary
+      // segments have succeeded, leaving the original reply intact on any failure.
+      for (let i = 0; i < segments.length || i === voiceAt; i++) {
+        if (speech && i === voiceAt &&
+            !policy.aborted && !opts.draft?.muted && !opts.draft?.redirected) {
+          try {
+            const voice = await synthesize(mediaConfig, speech, plan.moodDesc, this.models, this.media,
+              AbortSignal.any([policy, abort.signal, AbortSignal.timeout(20_000)]));
+            segments.splice(i, speech.both ? 0 : speech.texts,
+              { ...voice, index: i, delayMs: speech.both ? 0 : segments[i].delayMs });
+            bubbles.splice(i, speech.both ? 0 : speech.texts, this.segmentToBubble(segments[i], false));
+          } catch {
+            abort.signal.throwIfAborted();
+            mediaNotice = '语音生成未完成，本轮保留文字';
+          }
+        }
         const seg = segments[i];
+        if (!seg) break;
+        if (seg.kind === 'voice' && seg.textAlreadySent && passiveFresh &&
+            Date.now() - binding!.lastPassiveMsgAt! >= passiveWindowMs) {
+          segments.pop();
+          bubbles.pop();
+          mediaNotice = '被动回复窗口已过期，本轮保留文字';
+          break;
+        }
+        if (policy.aborted && wantExternalSend && !effectiveDryRun) {
+          const current = this.store.getSettings();
+          if (!current.globalEnabled || current.globalDryRun) {
+            interrupted = true;
+            failedReason = 'IM 投递设置已更改';
+            break;
+          }
+        }
         const scaledDelay = Math.max(0, Math.round((seg.delayMs ?? 0) * this.pacingScale));
         if (scaledDelay > 0) {
           await sleepAbortable(scaledDelay, abort.signal);
@@ -1441,7 +1509,7 @@ export class CompanionSessionHub {
         const target: TransportSendTarget = {
           conversationType: binding!.conversationType,
           chatId: binding!.chatId,
-          passiveMsgId: passiveFresh ? binding!.lastPassiveMsgId : null,
+          passiveMsgId: passiveFresh && Date.now() - binding!.lastPassiveMsgAt! < passiveWindowMs ? binding!.lastPassiveMsgId : null,
           passiveRepliesUsed: passiveUsed,
           msgSeqOffset: i,
           preferMarkdown: bot?.markdownEnabled ?? false,
@@ -1452,6 +1520,10 @@ export class CompanionSessionHub {
           if (opts.draft) opts.draft.sent = true;
           if (res.usedPassiveWindow) passiveUsed++;
           if (res.providerMessageId) providerMessageIds.push(res.providerMessageId);
+          if (res.degradedToText && seg.kind === 'voice') {
+            bubbles[i] = { kind: 'text', text: seg.text, delayMs: seg.delayMs };
+            mediaNotice = '语音投递失败，已改发文字';
+          }
           bubbles[i] = { ...bubbles[i], delivered: true, providerMessageId: res.providerMessageId };
           deliveredCount++;
         } else {
@@ -1505,8 +1577,8 @@ export class CompanionSessionHub {
       this.store.updateTimelineEntry(sessionId, entry.id, {
         bubbles,
         status,
-        errorText: failedReason,
-      }) ?? { ...entry, bubbles, status, errorText: failedReason };
+        errorText: failedReason ?? mediaNotice,
+      }) ?? { ...entry, bubbles, status, errorText: failedReason ?? mediaNotice };
 
     bridge?.settleDelivery({
       deliveryMode: !wantExternalSend ? 'local' : effectiveDryRun ? 'dry_run' : 'external',
@@ -1695,6 +1767,9 @@ export class CompanionSessionHub {
     const text = String(params.text ?? '').trim();
     const binding = this.store.getBindingBySessionId(params.sessionId);
     const sticker = params.stickerId ? this.store.getSticker(params.stickerId) : null;
+    if (params.stickerId && (!sticker || !canSendSticker(sticker, binding?.conversationType))) {
+      return { ok: false, error: '该表情尚未通过审核或不属于此会话范围' };
+    }
 
     let uploadedMedia: ReturnType<CompanionMediaPipeline['saveMediaBuffer']> | null = null;
     if (params.imageBase64) {
@@ -1903,7 +1978,7 @@ export class CompanionSessionHub {
     readonly bots: PublicImBotRecord[];
     readonly bindings: ImBindingRecord[];
     readonly aliases: AliasRecord[];
-    readonly stickers: (StickerRecord & { readonly assetUrl: string })[];
+    readonly stickers: ReturnType<typeof stickerView>[];
     readonly qrSession: QrLoginSessionSnapshot | null;
     readonly presets: { readonly owner: string; readonly social: string };
   } {
@@ -1916,10 +1991,7 @@ export class CompanionSessionHub {
       bots: this.listPublicBots(),
       bindings: this.store.listBindings(),
       aliases: this.store.listAliases(),
-      stickers: this.store.listStickers().map((s) => ({
-        ...s,
-        assetUrl: `/api/companion-im/assets/stickers/${encodeURIComponent(s.fileName)}`,
-      })),
+      stickers: this.store.listStickers().map(stickerView),
       qrSession: this.qrLogin.getCurrent(),
       presets: {
         owner: this.config.ownerPresetId,

@@ -52,6 +52,11 @@ export interface ClientAlias {
 
 export interface ClientSticker {
   readonly stickerId: string;
+  readonly tags?: readonly string[];
+  readonly source?: 'upload' | 'group';
+  readonly status?: 'pending' | 'ready';
+  readonly confidence?: number;
+  readonly edited?: boolean;
   readonly tag: string;
   readonly fileName: string;
   readonly mimeType: string;
@@ -142,7 +147,7 @@ export interface CompanionImStoreState {
 
 const API_BASE = '/api/companion-im';
 
-async function apiJson<T = any>(path: string, init?: RequestInit): Promise<T> {
+export async function apiJson<T = any>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'same-origin',
     headers: {
@@ -596,10 +601,12 @@ class CompanionImClientStore {
     await this.refreshBootstrap();
   }
 
-  async uploadSticker(payload: { tag: string; dataBase64: string; fileName?: string }): Promise<{ ok: boolean; error?: string }> {
+  async uploadSticker(payload: { tag: string; dataBase64: string; fileName?: string }): Promise<{
+    ok: boolean; error?: string; duplicate?: boolean; warning?: string;
+  }> {
     const res = await apiJson<any>('/stickers', { method: 'POST', body: JSON.stringify(payload) });
     if (res?.ok) await this.refreshBootstrap();
-    return { ok: Boolean(res?.ok), error: res?.error };
+    return { ok: Boolean(res?.ok), error: res?.error, duplicate: res?.duplicate, warning: res?.warning };
   }
 
   async deleteSticker(stickerId: string): Promise<void> {

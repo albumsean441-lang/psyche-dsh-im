@@ -51,6 +51,7 @@ export interface ImTransport {
   getStatus(): TransportStatusSnapshot;
   start(): Promise<TransportStatusSnapshot>;
   stop(): Promise<void>;
+  sendGroupCommand?(group: string, replyId: string, member: string, command: string): Promise<boolean>;
   sendSegment(
     target: TransportSendTarget,
     segment: OutboundSegment,

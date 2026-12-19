@@ -1,12 +1,21 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.2.0 开发预览版**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.3.0**。
 
 群聊只合并同一位发言人的连续消息。切换发言人或引用不同消息时，按顺序分别提交，文字、图片、提及和发言人身份各自保留。同一群仍使用同一个会话和插话预算。
 
 - **从 QQ 进入 DSH**　通过官方 WebSocket 连接接收私聊、群聊、引用和附件。支持扫码接入和手动填写机器人凭证，无需对外开放 QQ 回调端口。
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
 - **与 [PsycheCore](https://github.com/albumsean441-lang/psyche-core) 联动**　Core 负责群聊回复判断、记忆、情绪状态和分段规划。IM 负责渠道投递、插话中断、回执和主动消息队列（Outbox）的实际发送。接口见 [CompanionBridgeContract v1](https://github.com/albumsean441-lang/psyche-core/blob/main/docs/COMPANION_BRIDGE_CONTRACT_V1.md)。
+
+## 0.3.0 · 社会学习、表情包与语音
+
+工作台的「多模态」页提供自动标注、逐群收图、翻译与概率语音。新功能默认关闭。群聊收集的表情通过筛选后可跨群使用，待审核内容不会出现在发送列表。
+
+「社会学习」页可以逐群观察群友如何使用其他机器人。IM 从配对的指令与回复中归纳语法和用途。只有人工核实只读用途、在 PsycheCore 的 DSH 工具权限中放行、群友明确 @ 本机器人请求时，才会尝试一次。例如给已审核的天气查询取名“天气”后，群友可发送 `@本机器人 调用 天气 杭州`。需要腾讯提供完整身份信息并允许 Markdown 提及，对方机器人可能忽略消息。
+
+- [配置、协议和数据边界](./docs/MULTIMODAL.md)
+- [社会学习与 QQ 群机器人调用](./docs/QQ_BOT_RESEARCH.md)
 
 ## 0.2.0 · 群名片与称呼
 
@@ -23,7 +32,7 @@
 
 ## DSH 兼容性
 
-明确接受 `0.2.2-rc.5` 和 `0.3.0-rc.2`。0.3.0 正式版在声明范围内，当前实测的是候选版。
+已隔离实测 `0.2.2-rc.5`、`0.3.0-rc.2` 和 `0.3.0-rc.4`。0.3.0 正式版在声明范围内，当前实测的是候选版。
 
 ## 群聊消息归属
 
@@ -65,7 +74,7 @@ dsh --profile web
 
 - **主人私聊**采用 `companion-owner-private`，包含终端、文件和网络工具。仅填写可信用户的 OpenID。将主人设为 `*` 会让所有私聊用户获得主人权限。请同时检查别名库中的主人标记。
 - **自动创建的群聊与其他私聊**采用 `companion-social`，默认不加载上述本机工具。手动绑定已有 DSH 会话前，请先核对该会话的工具权限。
-- **凭证以明文保存在服务器上**。默认数据目录为 `$DSH_HOME/companion-im/`，其中 `state.json` 包含 AppSecret 和绑定信息，`timelines/`、`media/` 和 `stickers/` 保存消息与附件。限制数据目录和备份的访问权限，分享日志或报错前移除凭证、OpenID、二维码和聊天内容。
+- **凭证以明文保存在服务器上**。默认数据目录为 `$DSH_HOME/companion-im/`，其中 `state.json` 包含 AppSecret、已填写的模型密钥和绑定信息，`timelines/`、`media/` 和 `stickers/` 保存消息与附件。限制数据目录和备份的访问权限，分享日志或报错前移除凭证、OpenID、二维码和聊天内容。
 - HTTP 和 SSE 路由使用 DSH 的登录鉴权。只向可信管理者开放 DSH Web。单独运行 IM 时，Core 的入站门控、认知快照和 Outbox 不可用。
 
 ## 从源码构建
@@ -79,7 +88,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.2.0.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.3.0.tgz` 安装本地构建包。
 
 ### 联调测试
 

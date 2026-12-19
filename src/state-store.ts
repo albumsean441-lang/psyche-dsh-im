@@ -16,6 +16,7 @@ import {
 import { dirname, join } from 'node:path';
 import { updateRoomName, type RoomName } from './room-names.ts';
 import type { CompanionInboundEnvelope } from './types.ts';
+import { canSendSticker, defaultMediaConfig, type MediaConfig } from './multimodal.ts';
 import type {
   AliasRecord,
   ImBindingRecord,
@@ -24,6 +25,8 @@ import type {
   StickerRecord,
 } from './types.ts';
 
+import type { SocialRoom } from './social.ts';
+
 export interface CompanionImPersistedState {
   version: 1;
   bots: Record<string, ImBotRecord>;
@@ -31,6 +34,9 @@ export interface CompanionImPersistedState {
   aliases: Record<string, AliasRecord>;
   roomNames: Record<string, RoomName>;
   stickers: Record<string, StickerRecord>;
+  social?: Record<string, SocialRoom>;
+  mediaConfig?: MediaConfig;
+  recognition?: { day: string; used: number; seen: string[]; rejected: string[] };
   settings: {
     globalEnabled: boolean;
     globalDryRun: boolean;
@@ -96,6 +102,9 @@ export class CompanionImStateStore {
         aliases: raw.aliases && typeof raw.aliases === 'object' ? raw.aliases : base.aliases,
         roomNames: raw.roomNames && typeof raw.roomNames === 'object' ? raw.roomNames : {},
         stickers: raw.stickers && typeof raw.stickers === 'object' ? raw.stickers : base.stickers,
+        social: raw.social && typeof raw.social === 'object' ? raw.social : {},
+        mediaConfig: raw.mediaConfig,
+        recognition: raw.recognition,
         settings: {
           ...base.settings,
           ...(raw.settings && typeof raw.settings === 'object' ? raw.settings : {}),
@@ -139,6 +148,12 @@ export class CompanionImStateStore {
   }
 
   upsertBot(record: ImBotRecord): ImBotRecord {
+    const current = this.state.bots[record.botId];
+    if (current && current.appId !== record.appId) {
+      for (const row of this.listBindings()) {
+        if (row.botId === record.botId) this.forgetCollection(row.bindingKey);
+      }
+    }
     this.state.bots[record.botId] = record;
     this.save();
     return record;
@@ -148,7 +163,10 @@ export class CompanionImStateStore {
     if (!this.state.bots[botId]) return false;
     delete this.state.bots[botId];
     for (const [key, b] of Object.entries(this.state.bindings)) {
-      if (b.botId === botId) delete this.state.bindings[key];
+      if (b.botId === botId) {
+        this.forgetCollection(key);
+        delete this.state.bindings[key];
+      }
     }
     this.rebuildIndex();
     this.save();
@@ -185,6 +203,8 @@ export class CompanionImStateStore {
   }
 
   upsertBinding(record: ImBindingRecord): ImBindingRecord {
+    const prev = this.getBinding(record.bindingKey);
+    if (prev && prev.sessionId !== record.sessionId) this.forgetCollection(record.bindingKey);
     this.state.bindings[record.bindingKey] = record;
     this.rebuildIndex();
     this.save();
@@ -198,14 +218,33 @@ export class CompanionImStateStore {
     const cur = this.state.bindings[bindingKey];
     if (!cur) return null;
     const next: ImBindingRecord = { ...cur, ...patch, bindingKey };
+    if (cur.sessionId !== next.sessionId) this.forgetCollection(bindingKey);
     this.state.bindings[bindingKey] = next;
     this.rebuildIndex();
     this.save();
     return next;
   }
 
+  socialRoom(key: string): SocialRoom | undefined {
+    return this.state.social?.[key];
+  }
+
+  saveSocialRoom(key: string, room?: SocialRoom) {
+    this.state.social ??= {};
+    if (room) this.state.social[key] = room;
+    else delete this.state.social[key];
+    this.save();
+  }
+
+  private forgetCollection(bindingKey: string) {
+    if (this.state.social) delete this.state.social[bindingKey];
+    const cfg = this.state.mediaConfig;
+    if (cfg) this.state.mediaConfig = { ...cfg, collectGroups: cfg.collectGroups.filter(key => key !== bindingKey) };
+  }
+
   deleteBinding(bindingKey: string): boolean {
     if (!this.state.bindings[bindingKey]) return false;
+    this.forgetCollection(bindingKey);
     delete this.state.bindings[bindingKey];
     this.rebuildIndex();
     this.save();
@@ -255,23 +294,47 @@ export class CompanionImStateStore {
     return true;
   }
 
+  getMediaConfig(): MediaConfig {
+    const legacy = this.state.settings;
+    return { ...defaultMediaConfig(), speechUrl: legacy.ttsEndpointUrl,
+      voice: legacy.ttsEndpointUrl || legacy.ttsVoice !== 'zh-CN-XiaoxiaoNeural' ? legacy.ttsVoice : '',
+      ...this.state.mediaConfig };
+  }
+
+  saveMediaConfig(config: MediaConfig) {
+    this.state.mediaConfig = config;
+    Object.assign(this.state.settings, { ttsEnabled: config.speechEnabled, ttsEndpointUrl: config.speechUrl, ttsVoice: config.voice });
+    this.save();
+  }
+
+  // Only digests survive an unsuccessful classification. Deletion also opts
+  // the same file out of automatic collection, including after restarts.
+  reserveRecognition(digest: string, limit: number): boolean {
+    const day = new Date().toISOString().slice(0, 10);
+    const prev = this.state.recognition;
+    const ledger = prev?.day === day ? prev : { day, used: 0, seen: [] as string[], rejected: prev?.rejected ?? [] };
+    if (ledger.used >= limit || ledger.seen.includes(digest) || ledger.rejected.includes(digest)) return false;
+    ledger.used++;
+    ledger.seen.push(digest);
+    this.state.recognition = ledger;
+    this.save();
+    return true;
+  }
+
   listStickers(): StickerRecord[] {
     return Object.values(this.state.stickers).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   getSticker(stickerId: string): StickerRecord | null {
-    return this.state.stickers[stickerId] ?? null;
+    return Object.hasOwn(this.state.stickers, stickerId) ? this.state.stickers[stickerId] : null;
   }
 
-  findStickerByTag(tag: string): StickerRecord | null {
+  findStickerByTag(tag: string, conversation?: string): StickerRecord | null {
     const needle = tag.trim().toLowerCase();
     if (!needle) return null;
-    const all = Object.values(this.state.stickers);
-    return (
-      all.find((s) => s.tag.toLowerCase() === needle) ??
-      all.find((s) => s.tag.toLowerCase().includes(needle)) ??
-      null
-    );
+    const all = this.listStickers().filter(s => canSendSticker(s, conversation));
+    return all.find(s => s.tag.toLowerCase() === needle) ??
+      all.find(s => s.tags?.some(t => t.toLowerCase() === needle)) ?? null;
   }
 
   upsertSticker(record: StickerRecord): StickerRecord {
@@ -281,9 +344,14 @@ export class CompanionImStateStore {
   }
 
   deleteSticker(stickerId: string): boolean {
-    const existing = this.state.stickers[stickerId];
+    const existing = this.getSticker(stickerId);
     if (!existing) return false;
     delete this.state.stickers[stickerId];
+    if (existing.digest) {
+      const ledger = this.state.recognition ?? { day: '', used: 0, seen: [], rejected: [] as string[] };
+      ledger.rejected = [...ledger.rejected, existing.digest].slice(-2048);
+      this.state.recognition = ledger;
+    }
     try {
       if (existing.localPath && existsSync(existing.localPath)) unlinkSync(existing.localPath);
     } catch {

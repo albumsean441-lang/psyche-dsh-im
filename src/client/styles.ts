@@ -489,6 +489,34 @@ export const COMPANION_IM_CSS = `
   background: #fff;
   padding: 6px;
 }
+.cim-wb-tabs, .cim-wb-topbar { flex-wrap: wrap; }
+.cim-mm { display: grid; gap: 14px; }
+.cim-mm-columns, .cim-assets-layout { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); align-items: start; min-width: 0; border: 0; padding: 0; margin: 0; }
+.cim-mm-card { min-width: 0; gap: 14px; padding: 18px; font-size: 13px; }
+.cim-mm-card h3 { font-size: 15px; letter-spacing: .02em; margin: 0; }
+.cim-mm-field { display: grid; gap: 6px; font-size: 12px; font-weight: 500; min-width: 0; }
+.cim-mm-field input, .cim-mm-field select { width: 100%; min-width: 0; }
+.cim-mm-toggle, .cim-mm-actions, .cim-mm-toolbar, .cim-mm-secret, .cim-mm-langs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cim-mm-toggle { cursor: pointer; overflow-wrap: anywhere; flex-wrap: nowrap; }
+.cim-mm input { accent-color: #0ea5e9; }
+.cim-mm-toolbar { justify-content: space-between; gap: 10px; }
+.cim-mm-secret { align-items: flex-end; }
+.cim-mm-secret label, .cim-mm-actions input { flex: 1; min-width: 100px; }
+.cim-mm-pair { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(145px,100%),1fr)); gap: 12px; }
+.cim-mm-help { font-size: 12px; opacity: .8; line-height: 1.65; overflow-wrap: anywhere; }
+.cim-mm-notice { border-left: 3px solid #38bdf8; padding: 9px 12px; font-size: 12px; background: rgba(14,165,233,.07); }
+.cim-mm-groups { display: grid; gap: 10px; max-height: 190px; overflow-y: auto; }
+.cim-mm-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(88px,1fr)); gap: 10px; }
+.cim-mm-tile { display: grid; gap: 6px; padding: 8px; border: 1px solid transparent; border-radius: 10px; background: rgba(120,140,180,.09); color: inherit; cursor: pointer; min-width: 0; }
+.cim-mm-tile small { opacity: .75; }
+.cim-mm-tile span { font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cim-mm-tile img { width: 100%; height: 78px; object-fit: contain; }
+.cim-mm-tile[aria-pressed=true], .cim-mm-tile:hover { border-color: #38bdf8; }
+.cim-mm-editor { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-radius: 10px; background: rgba(14,165,233,.06); padding: 12px; }
+.cim-mm-editor img { width: 105px; height: 105px; object-fit: contain; }
+.cim-mm-editor > div { display: grid; flex: 1; gap: 10px; min-width: min(200px,100%); }
+.cim-mm-card summary { cursor: pointer; }
+.cim-mm-card details label { margin-top: 10px; }
 @media (max-width: 980px) {
   .cim-wb-grid { grid-template-columns: 220px 1fr; }
   .cim-wb-col.cim-inspector { display: none; }
