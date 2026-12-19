@@ -305,6 +305,52 @@ export function normalizeQqInboundMessage(
   };
 }
 
+interface GroupInboundSlot {
+  envelope: CompanionInboundEnvelope;
+  arrived: number;
+  signal: AbortSignal;
+  ready: boolean;
+  /** Keep whatever is already cached when a download stalls or the queue fills. */
+  release?: () => void;
+}
+
+// All QQ transports in a hub use its media pipeline. Count in-flight fetches,
+// not messages or rooms. An ignored abort must not refund a permit early.
+const prefetchPools = new WeakMap<CompanionMediaPipeline, { active: number; waiting: Set<() => void> }>();
+const MAX_FETCHES = 8;
+const MAX_WAITING_FETCHES = 256;
+
+function prefetchOne(media: CompanionMediaPipeline, item: InboundMediaAttachment, signal: AbortSignal) {
+  const pool = prefetchPools.get(media) ?? { active:0, waiting:new Set<() => void>() };
+  prefetchPools.set(media,pool);
+  if (signal.aborted || pool.waiting.size >= MAX_WAITING_FETCHES) return Promise.resolve(item);
+  return new Promise<InboundMediaAttachment>(resolve => {
+    const cancel = () => {
+      pool.waiting.delete(run);
+      resolve(item);
+    };
+    const run = async () => {
+      signal.removeEventListener('abort',cancel);
+      pool.waiting.delete(run);
+      pool.active++;
+      try {
+        const [cached] = await media.prefetchInboundAttachments([item],signal);
+        resolve(cached ?? item);
+      } catch {
+        resolve(item);
+      } finally {
+        pool.active--;
+        pool.waiting.values().next().value?.();
+      }
+    };
+    if (pool.active < MAX_FETCHES) void run();
+    else {
+      signal.addEventListener('abort',cancel,{ once:true });
+      pool.waiting.add(run);
+    }
+  });
+}
+
 export class QqOfficialTransport implements ImTransport {
   readonly botId: string;
   readonly platform = 'qq_official' as const;
@@ -324,7 +370,8 @@ export class QqOfficialTransport implements ImTransport {
   private lastConnectedAt: string | null = null;
   private nonMentionGroupObserved = false;
   private readonly botMentionIds = new Set<string>();
-  private readonly inboundListeners = new Set<(env: CompanionInboundEnvelope) => void>();
+  private readonly inboundListeners = new Set<(env: CompanionInboundEnvelope, arrivedAtMs?: number) => void>();
+  private readonly waitingGroups = new Map<string, GroupInboundSlot[]>();
   private readonly statusListeners = new Set<(st: TransportStatusSnapshot) => void>();
 
   constructor(params: {
@@ -375,7 +422,7 @@ export class QqOfficialTransport implements ImTransport {
     }
   }
 
-  onInbound(listener: (envelope: CompanionInboundEnvelope) => void): () => void {
+  onInbound(listener: (envelope: CompanionInboundEnvelope, arrivedAtMs?: number) => void): () => void {
     this.inboundListeners.add(listener);
     return () => this.inboundListeners.delete(listener);
   }
@@ -518,16 +565,74 @@ export class QqOfficialTransport implements ImTransport {
       this.publishStatus(this.state, this.lastError);
     }
 
-    const [attachments, replyImages] = await Promise.all(
-      [normalized.attachments, normalized.replyImages].map((items) =>
-        items?.length ? this.media.prefetchInboundAttachments(items, signal) : undefined,
-      ),
-    );
     if (signal.aborted) return;
-    const finalEnv = { ...normalized, attachments, replyImages };
+    if (normalized.conversationType === 'group') {
+      this.queueGroupInbound(normalized, signal);
+      return;
+    }
+    await new Promise<void>(resolve => this.fetchMedia(normalized, signal, finalEnv => {
+      if (!signal.aborted) this.emitInbound(finalEnv);
+      resolve();
+    }));
+  }
+
+  private fetchMedia(env: CompanionInboundEnvelope, signal: AbortSignal, emit: (e: CompanionInboundEnvelope) => void) {
+    const controller = new AbortController();
+    const stop = AbortSignal.any([signal, controller.signal]);
+    const attachments = env.attachments?.slice();
+    const replyImages = env.replyImages?.slice();
+    const finish = () => {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      controller.abort();
+      emit({ ...env, attachments, replyImages });
+    };
+    // The download deadline belongs to this message. A later chat event
+    // must not cancel it or erase attachments that finished independently.
+    const timer = setTimeout(finish, 15_000);
+    const fetch = (items?: InboundMediaAttachment[]) => items?.map(async (item,index) => {
+      const cached = await prefetchOne(this.media,item,stop);
+      if (!stop.aborted) items[index] = cached;
+    }) ?? [];
+    void Promise.all([...fetch(attachments), ...fetch(replyImages)]).then(finish);
+    return finish;
+  }
+
+  // Download concurrently, but release events in socket order per room. A
+  // caption that arrived before a picture finished must not overtake it.
+  private queueGroupInbound(env: CompanionInboundEnvelope, signal: AbortSignal) {
+    const arrived = Date.now();
+    const room = env.chatId;
+    const hasMedia = !!(env.attachments?.length || env.replyImages?.length);
+    const queue = this.waitingGroups.get(room) ?? [];
+    if (queue.length >= 32) queue[0].release?.();
+    if (!queue.length && (!hasMedia || this.waitingGroups.size >= 128)) {
+      this.emitInbound(env, arrived);
+      return;
+    }
+    // Preserve the original metadata on timeout. A late download must not
+    // emit a second event. Bound both the per-room backlog and the room count.
+    this.waitingGroups.set(room, queue);
+    const slot: GroupInboundSlot = { envelope: env, arrived, signal, ready: !hasMedia };
+    queue.push(slot);
+    if (!hasMedia) return;
+
+    slot.release = this.fetchMedia(env,signal,result => {
+      slot.ready = true;
+      slot.release = undefined;
+      slot.envelope = result;
+      while (queue[0]?.ready) {
+        const next = queue.shift()!;
+        if (!next.signal.aborted) this.emitInbound(next.envelope, next.arrived);
+      }
+      if (!queue.length) this.waitingGroups.delete(room);
+    });
+  }
+
+  private emitInbound(finalEnv: CompanionInboundEnvelope, arrivedAtMs?: number) {
     for (const listener of this.inboundListeners) {
       try {
-        listener(finalEnv);
+        listener(finalEnv, arrivedAtMs);
       } catch (err) {
         this.logger.error?.('[companion-im:qq] inbound listener failed:', err);
       }
@@ -538,6 +643,10 @@ export class QqOfficialTransport implements ImTransport {
     const bot = this.bot;
     const runTask = this.runTask;
     this.abortController?.abort();
+    for (const queue of this.waitingGroups.values()) {
+      for (const slot of [...queue]) slot.release?.();
+    }
+    this.waitingGroups.clear();
     this.abortController = null;
     this.bot = null;
     this.runTask = null;

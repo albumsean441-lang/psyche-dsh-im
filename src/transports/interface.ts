@@ -62,6 +62,7 @@ export interface ImTransport {
     text: string,
     signal?: AbortSignal,
   ): Promise<TransportSendResult>;
-  onInbound(listener: (envelope: CompanionInboundEnvelope) => void): () => void;
+  /** Local arrival time, when available, includes the time already spent fetching media. */
+  onInbound(listener: (envelope: CompanionInboundEnvelope, arrivedAtMs?: number) => void): () => void;
   onStatus(listener: (status: TransportStatusSnapshot) => void): () => void;
 }

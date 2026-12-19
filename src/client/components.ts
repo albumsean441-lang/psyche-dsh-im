@@ -443,7 +443,7 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
           onChange: (e: any) => { reset(); setAdaptive(e.target.checked); } }), '负反馈较多时允许阈值上调最多 0.05'),
         view.token ? h(React.Fragment, null,
           h('div', { role: 'status' },
-            `${layer === 'session' ? '此会话' : '本群'}试用 ${hours} 小时。今日剩余额度 ${view.remaining} 次。过去 ${view.scored} 次有评分的跳过中，${view.crossed} 次可跨过新阈值。实际发送仍受其他规则限制。`),
+            `${layer === 'session' ? '此会话' : '本群'}试用 ${hours} 小时。今日剩余额度 ${view.remaining} 次。近 ${view.scored} 次有评分的决断中，${view.crossed} 次会跨过新阈值。${view.scoredAccepted == null ? "" : "其中放行 " + view.scoredAccepted + " 次，跳过 " + view.scoredSkipped + " 次。"}实际发送仍受其他规则限制。`),
           button('确认限时试用', 'apply', true))
           : button('预览影响', 'preview'))));
 }

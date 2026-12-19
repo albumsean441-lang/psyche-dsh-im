@@ -82,7 +82,13 @@ interface PendingBurst {
   readonly envelopes: CompanionInboundEnvelope[];
   timer: ReturnType<typeof setTimeout> | null;
   startedAt: number;
+  dueAt?: number;
+  deciding?: Promise<void>;
 }
+
+const MAX_BURST_MS = 30_000;
+const MAX_BURST_PARTS = 64;
+const MAX_BURST_CHARS = 64 * 1024;
 
 interface GroupDraft {
   readonly canRedirect: boolean;
@@ -466,12 +472,12 @@ export class CompanionSessionHub {
           },
           logger: this.logger,
         });
-    const offInbound = transport.onInbound((env) => {
+    const offInbound = transport.onInbound((env, arrivedAtMs) => {
       if (this.disposed || env.botId !== bot.botId || this.transports.get(bot.botId) !== transport ||
           this.social.accept(env)) return;
       const { qqEvent: _transportEvidence, ...message } = env;
       this.stickers.observe(message);
-      void this.handleInboundEnvelope(message);
+      void this.handleInboundEnvelope(message, { arrivedAtMs });
     });
     const offStatus = transport.onStatus((status: TransportStatusSnapshot) => {
       const latest = this.store.getBot(bot.botId);
@@ -513,9 +519,21 @@ export class CompanionSessionHub {
 
   async handleInboundEnvelope(
     rawEnvelope: CompanionInboundEnvelope,
-    opts: { readonly bypassGlobalToggle?: boolean; readonly immediate?: boolean } = {},
+    opts: { readonly bypassGlobalToggle?: boolean; readonly immediate?: boolean; readonly arrivedAtMs?: number } = {},
   ): Promise<{ readonly queued: boolean; readonly entry?: ImTimelineEntry | null }> {
     if (this.disposed) return { queued: false };
+    // A transport may release several buffered messages synchronously. Keep
+    // the true arrival time, but wait for the preceding policy (not the LLM)
+    // before comparing that arrival to the previous burst's actual deadline.
+    const bindingKey = `${rawEnvelope.botId}:${rawEnvelope.conversationType}:${rawEnvelope.chatId}`;
+    const now = Date.now();
+    const arrival = Number.isFinite(opts.arrivedAtMs) ? Math.min(opts.arrivedAtMs!, now) : now;
+    while (rawEnvelope.conversationType === 'group') {
+      const deciding = this.pendingBursts.get(bindingKey)?.deciding;
+      if (!deciding) break;
+      await deciding;
+      if (this.disposed) return { queued: false };
+    }
     this.attachBridgeIfReady();
     const settings = this.store.getSettings();
     if (!settings.globalEnabled && !opts.bypassGlobalToggle) {
@@ -552,7 +570,6 @@ export class CompanionSessionHub {
       receivedAtIso: rawEnvelope.receivedAtIso ?? new Date().toISOString(),
     };
 
-    const bindingKey = `${envelope.botId}:${envelope.conversationType}:${envelope.chatId}`;
     const existingBinding = this.store.getBinding(bindingKey);
     const redirect = envelope.conversationType === 'group' && envelope.peerMentionOnly &&
       envelope.mentionsOtherOnly && !envelope.directMentioned && !!envelope.senderId && !envelope.isThirdPartyBot;
@@ -601,10 +618,13 @@ export class CompanionSessionHub {
     if (pending) {
       const first = pending.envelopes[0];
       const quote = pending.envelopes.find(e => e.replyToMessageId)?.replyToMessageId;
-      if (!envelope.senderId?.trim() || first.senderId !== envelope.senderId ||
+      if ((pending.dueAt !== undefined && arrival >= pending.dueAt) ||
+          !envelope.senderId?.trim() || first.senderId !== envelope.senderId ||
           first.platform !== envelope.platform || first.isOwner !== envelope.isOwner ||
           Boolean(first.isThirdPartyBot) !== Boolean(envelope.isThirdPartyBot) ||
-          (quote && envelope.replyToMessageId && quote !== envelope.replyToMessageId) ||
+        (envelope.replyToMessageId && quote !== envelope.replyToMessageId) ||
+        (!!(envelope.attachments?.length || envelope.replyImages?.length) &&
+          (!!quote || pending.envelopes.some(e=>e.attachments?.length || e.replyImages?.length))) ||
           opts.immediate || envelope.text.startsWith('/') || envelope.mentionsOtherOnly ||
           (bot?.groupPolicy === 'mention_only' && !envelope.directMentioned)) {
         const redirected = redirect && first.senderId === envelope.senderId &&
@@ -625,13 +645,15 @@ export class CompanionSessionHub {
       return { queued: false, entry: skipped };
     }
 
+    const group = envelope.conversationType === 'group';
+    const lastHasImage = !!envelope.replyImages?.length || !!envelope.attachments?.some(a => a.kind === 'image');
     const debounceMs = opts.immediate
       ? 0
       : this.debounceWindowMsOverride !== undefined
         ? this.debounceWindowMsOverride
         : envelope.text.startsWith('/')
           ? 0
-          : 650;
+          : group && lastHasImage && !envelope.text.trim() ? 1850 : 650;
 
     if (debounceMs <= 0) {
       const entry = await this.enqueueBurst(bindingKey, [envelope]);
@@ -644,16 +666,40 @@ export class CompanionSessionHub {
         bindingKey,
         envelopes: [],
         timer: null,
-        startedAt: Date.now(),
+        startedAt: arrival,
       };
       this.pendingBursts.set(bindingKey, burst);
     }
     burst.envelopes.push(envelope);
     if (burst.timer) clearTimeout(burst.timer);
 
-    const totalMergedChars = burst.envelopes.reduce((acc, e) => acc + e.text.length, 0);
-    const elapsed = Date.now() - burst.startedAt;
-    const waitMs = elapsed >= 2200 || totalMergedChars >= 1200 ? 0 : debounceMs;
+    const totalMergedChars = burst.envelopes.reduce((acc, e) => acc + e.text.length, burst.envelopes.length - 1);
+    const elapsed = Math.max(0, arrival - burst.startedAt);
+    const full = totalMergedChars >= MAX_BURST_CHARS || burst.envelopes.length >= MAX_BURST_PARTS || elapsed >= MAX_BURST_MS;
+    let waitMs = full || totalMergedChars >= 1200 ? 0 : Math.max(0, Math.min(2200 - elapsed, debounceMs));
+    const bridge = this.resolveBridge();
+    if (!full && bridge?.debounceDelay && this.debounceWindowMsOverride === undefined) {
+      const parts = burst.envelopes.map(item => item.text);
+      const pendingPolicy = Promise.withResolvers<void>();
+      burst.deciding = pendingPolicy.promise;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // Core normally evaluates a local rule. A stalled adapter must not
+        // leave a timerless pending burst or permanently hold its caller.
+        const delay = await Promise.race([
+          bridge.debounceDelay({ group, parts, elapsedMs: elapsed, lastHasImage,
+            directMentioned: burst.envelopes.some(item => item.directMentioned) }),
+          new Promise<number>(resolve => { deadline = setTimeout(() => resolve(waitMs), 150); }),
+        ]);
+        if (Number.isFinite(delay)) waitMs = Math.min(MAX_BURST_MS - elapsed, Math.max(0, delay));
+      } catch { /* An older Core may lack the policy. Use the local timer. */ }
+      finally {
+        if (deadline !== undefined) clearTimeout(deadline);
+        if (burst.deciding === pendingPolicy.promise) burst.deciding = undefined;
+        pendingPolicy.resolve();
+      }
+      if (this.pendingBursts.get(bindingKey) !== burst || burst.envelopes.length !== parts.length) return {queued: true};
+    }
 
     if (waitMs <= 0) {
       this.pendingBursts.delete(bindingKey);
@@ -662,7 +708,10 @@ export class CompanionSessionHub {
     }
 
     const scheduled = burst;
-    burst.timer = setTimeout(() => this.flushBurst(scheduled), waitMs);
+    // Give captions that arrived during the download a chance to join in
+    // this event-loop turn, even if the image already used up its delay.
+    burst.dueAt = arrival + waitMs;
+    burst.timer = setTimeout(() => this.flushBurst(scheduled), Math.max(0, burst.dueAt - Date.now()));
     return { queued: true };
   }
 
@@ -745,7 +794,7 @@ export class CompanionSessionHub {
       bridge.ensureImScopeBound(sessionId, merged);
       const recentTurns = this.store
         .getTimeline(sessionId, 8)
-        .filter((e) => e.text.trim().length > 0)
+        .filter((e) => e.direction !== 'system' && (e.direction !== 'outbound' || e.status==='sent') && e.text.trim().length > 0)
         .map((e) => `${e.direction === 'outbound' ? 'assistant' : e.senderName}: ${e.text.slice(0, 140)}`);
       try {
         const bot = this.store.getBot(merged.botId);
@@ -1012,6 +1061,7 @@ export class CompanionSessionHub {
         conversationType: envelope.conversationType,
         chatId: envelope.chatId,
         botId: envelope.botId,
+        messageId: envelope.messageId,
         senderId: envelope.senderId,
         senderName: envelope.senderName || envelope.senderId,
         conversationTitle: binding.title,
@@ -1136,6 +1186,10 @@ export class CompanionSessionHub {
         platform: envelope.platform,
         conversationType: envelope.conversationType,
         senderId: envelope.senderId,
+        messageId: envelope.messageId,
+        chatId: envelope.chatId,
+        botId: envelope.botId,
+        directMentioned: !!envelope.directMentioned,
         isOwner: Boolean(envelope.isOwner),
       },
     };
@@ -1241,10 +1295,11 @@ export class CompanionSessionHub {
     }
 
     if (event.type === 'turn/end') {
-      this.runningSessions.delete(sid);
       const d = event.data ?? {};
-      const completed = !d.reason || d.reason.kind === 'completed';
       const buf = this.turnBuffers.get(sid);
+      if (buf && buf.lastTurn >= 0 && d.turn != null && Number(d.turn) !== buf.lastTurn) return;
+      this.runningSessions.delete(sid);
+      const completed = !d.reason || d.reason.kind === 'completed';
       if (!completed) {
         if (buf) {
           buf.finalText = '';
@@ -1274,6 +1329,7 @@ export class CompanionSessionHub {
         return;
       }
       if (!buf) return;
+      const silent = this.resolveBridge()?.consumeSilence?.(sid, buf.lastTurn);
       const replyText = (buf.finalText || '').trim();
       const deliverToQq = buf.deliverToQqOverride;
       const source = buf.lastSource;
@@ -1282,9 +1338,10 @@ export class CompanionSessionHub {
       buf.finalText = '';
       buf.fallbackToolText = '';
       buf.deliverToQqOverride = null;
-      if (!replyText) return;
+      if (silent || !replyText) return;
 
       void this.deliverAssistantReply(sid, replyText, {
+        turnNo: buf.lastTurn,
         draft,
         deliverToQq: deliverToQq ?? Boolean(binding?.syncEnabled),
         source,
@@ -1355,7 +1412,7 @@ export class CompanionSessionHub {
   async deliverAssistantReply(
     sessionId: string,
     rawText: string,
-    opts: { readonly deliverToQq?: boolean; readonly source?: ImTimelineEntry['source']; readonly draft?: GroupDraft } = {},
+    opts: { readonly turnNo?: number; readonly deliverToQq?: boolean; readonly source?: ImTimelineEntry['source']; readonly draft?: GroupDraft } = {},
   ): Promise<ImTimelineEntry> {
     this.attachBridgeIfReady();
     const binding = this.store.getBindingBySessionId(sessionId);
@@ -1368,6 +1425,7 @@ export class CompanionSessionHub {
     let plan: RichDeliveryPlan;
     if (bridge) {
       plan = bridge.planOutbound({
+        turnNo: opts.turnNo,
         sessionId,
         rawText,
         capabilities,

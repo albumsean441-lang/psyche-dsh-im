@@ -211,7 +211,16 @@ export interface PsycheCompanionBridgeLike {
       readonly maxMergedChars: number;
     };
   }>;
+  consumeSilence?(sessionId: string, turn: number): boolean;
+  debounceDelay?(input: {
+    group: boolean;
+    parts: readonly string[];
+    elapsedMs: number;
+    lastHasImage?: boolean;
+    directMentioned?: boolean;
+  }): Promise<number>;
   planOutbound(params: {
+    readonly turnNo?: number;
     readonly sessionId: string;
     readonly rawText: string;
     readonly exitIntentActive?: boolean;

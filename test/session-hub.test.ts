@@ -214,3 +214,44 @@ test('local-only and dry-run delivery still work without a QQ connection', async
   const direct = await hub.sendFromFrontendIm({ sessionId: 'dm', mode: 'direct_qq', text: '试运行' });
   assert.equal(direct.entry?.status, 'dry_run');
 });
+
+test('turn-end consumes silence only for that turn, including late or duplicate end events', t => {
+  const hub = offlineHub(t) as any;
+  const sent: unknown[] = [];
+  hub.resolveBridge = () => ({consumeSilence: (id:string,n:number) => id==='dm' && n===1});
+  hub.deliverAssistantReply = async (id:string,text:string,opts:any) => sent.push([id,text,opts.turnNo]);
+  const emit = (type:string,turn:number,reason?:object) => hub.onSessionEvent('dm',{type,data:{turn,reason,
+    message:{role:'assistant',content:[{type:'text',text:'reply'+turn}]}}});
+  emit('assistant/message',1);
+  emit('turn/end',1);
+  emit('assistant/message',2);
+  emit('turn/end',1,{kind:'interrupted'});
+  emit('turn/end',2);
+  emit('turn/end',2);
+  assert.deepEqual(sent,[['dm','reply2',2]]);
+});
+
+test('a slow semantic decision cannot flush a superseded burst twice', async t => {
+  const hub = offlineHub(t) as any;
+  hub.store.updateSettings({globalEnabled:true});
+  hub.debounceWindowMsOverride = undefined;
+  const seen: string[][] = [];
+  let release!: (delay:number)=>void;
+  let started!: ()=>void;
+  const gate = new Promise<number>(resolve=>{ release=resolve; });
+  const ready = new Promise<void>(resolve=>{ started=resolve; });
+  hub.attachBridgeIfReady = () => {};
+  hub.resolveBridge = () => ({debounceDelay: ({parts}:{parts:string[]}) => {
+    if (parts.length===1) { started(); return gate; }
+    return 0;
+  }});
+  hub.processInboundBurst = async (_:string,parts:CompanionInboundEnvelope[]) => seen.push(parts.map(e=>e.text));
+  const send = (text:string) => hub.handleInboundEnvelope(normalizeQqInboundMessage({
+    kind:'direct',author:{id:'user'},content:text},'bot',new Set(['bot']),'')!);
+  const first=send('然后，');
+  await ready;
+  await send('能接着聊吗？');
+  release(0);
+  await first;
+  assert.deepEqual(seen,[['然后，','能接着聊吗？']]);
+});
