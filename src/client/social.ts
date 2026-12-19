@@ -33,7 +33,7 @@ export function SocialPanel() {
       onClick: fn }, label);
   return h('section', { className: 'cim-card cim-mm-card' },
     h('div', { className: 'cim-mm-toolbar' }, h('h3', null, '从本群示范中学习'), button('刷新证据', () => void load())),
-    note('选择一个群，观察群友如何 @ 其他机器人。只在本地分析指令和回复。关闭后清除此群的学习记录及授权。'),
+    note('选择一个群，观察群友如何 @ 其他机器人。默认在本地提取指令模板和配对信息。关闭后清除此群的学习记录及授权。'),
     message && h('div', { className: 'cim-mm-notice', role: 'status' }, message),
     !group ? note(busy ? '正在加载群列表…' : '尚未绑定 QQ 群。请先接入机器人并建立群会话。') :
       h('div', { className: 'cim-mm-actions' },
@@ -47,17 +47,25 @@ export function SocialPanel() {
     group?.enabled && h(React.Fragment, null,
       h('div', { className: 'cim-mm-notice' },
         '仅在群友明确 @ 本机器人并发送“调用 别名 参数”时尝试一次。需在 DSH 陪伴工具权限中允许群聊使用 psyche_call_group_bot，并启用 QQ Markdown。'),
+      h('label', { className: 'cim-mm-toggle' }, h('input', { type: 'checkbox',
+        checked: !!group.analyzeImages, disabled: busy || (!group.vision && !group.analyzeImages),
+        onChange: (ev: React.ChangeEvent<HTMLInputElement>) => void load('images', { enabled: ev.target.checked }) }),
+        '分析本群机器人的图片回执'),
+      note('开启后，仅将已配对且文字不足的机器人回图发给所选识图服务。每条最多一张，每群每天最多 20 张。图片不进表情库，识图结果不能授予调用权。'),
+      !group.vision && note('请先在「多模态」中选择识图模型。'),
       !group.markdown && note('当前机器人未启用 Markdown，只能观察。'),
       group.lastStatus && note('最近一次处理 · ' + group.lastStatus),
       !group.candidates.length && note('等待可验证的示范。需要腾讯推送他人提及、明确的发送者身份及机器人的关联回复。'),
       h('div', { className: 'cim-mm-columns' }, group.candidates.map(c => {
         const act = (action: string) => void load(action, { id: c.id });
         return h('section', { key: c.id, className: 'cim-card cim-mm-card' },
-          h('div', { className: 'cim-mm-toolbar' }, h('h3', null, c.effect ?? '未识别'),
+          h('div', { className: 'cim-mm-toolbar' }, h('h3', null, c.effect ?? (c.images ? '图片回执' : '未识别')),
             h('span', null, c.alias ? '已批准' : c.rejected ? '已忽略' : c.reason ? '观察中' : '待审核')),
           h('code', null, c.syntax), note('目标成员 · ' + c.target),
-          note(c.speakers + ' 位示范者 · ' + c.matches + ' 次匹配 · ' + c.quotes + ' 次引用 · ' +
-            c.errors + ' 次不符 · 置信度 ' + c.confidence + '%'),
+          note(c.total + ' 次配对 · ' + c.speakers + ' 位有效示范者 · ' + c.matches + ' 次匹配 · ' + c.quotes + ' 次匹配有引用'),
+          note(c.errors + ' 次不符 · 置信度 ' + c.confidence + '%' + (c.median == null ? '' : ' · 回复中位数 ' + c.median + ' 秒')),
+          !!c.images && note('图片回执 ' + c.images + ' 次 · 识图分类 ' + c.classified + ' 次 · 待核实 ' + c.pending + ' 次'),
+          !!c.unverified && note(c.unverified + ' 次身份信息不完整，仅作观察。'),
           c.alias ? h('div', { className: 'cim-mm-actions' },
             h('code', null, '@本机器人 调用 ' + c.alias + (c.suffix ? ' ' + c.suffix : '')),
             button('撤销', () => act('revoke'))) :

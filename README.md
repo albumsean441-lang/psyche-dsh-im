@@ -1,6 +1,6 @@
 # Psyche DSH IM
 
-把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.3.0**。
+把腾讯官方 QQ 机器人接入 DeepSeek Harness（DSH），在同一会话中收发 QQ 消息、查看分段回执和管理主动消息。插件包名为 `dsh-companion-im`，当前版本为 **0.4.0**。
 
 群聊只合并同一位发言人的连续消息。切换发言人或引用不同消息时，按顺序分别提交，文字、图片、提及和发言人身份各自保留。同一群仍使用同一个会话和插话预算。
 
@@ -8,7 +8,11 @@
 - **从 DSH 发往 QQ**　在会话右侧查看气泡时间线、同步开关和投递状态。可以人工直发、交给助手回复，或模拟入站。主工作台提供机器人管理、OpenID 别名和表情库。
 - **与 [PsycheCore](https://github.com/albumsean441-lang/psyche-core) 联动**　Core 负责群聊回复判断、记忆、情绪状态和分段规划。IM 负责渠道投递、插话中断、回执和主动消息队列（Outbox）的实际发送。接口见 [CompanionBridgeContract v1](https://github.com/albumsean441-lang/psyche-core/blob/main/docs/COMPANION_BRIDGE_CONTRACT_V1.md)。
 
-## 0.3.0 · 社会学习、表情包与语音
+## 0.4.0 · DSH 模型选择与群机器人回执
+
+在「多模态」里分别选择识图和翻译模型。识图列表根据 DSH 的图片输入声明筛选。两个任务都能选自定义接口，语音合成继续单独配置。更新时保留已有配置。
+
+在「社会学习」选择已开启观察的群，再决定是否开启「分析本群机器人的图片回执」。默认关闭。只分析已配对的回图，图片不会进入表情包库。游戏操作、个人战绩和使用 `me` 的指令只供观察。
 
 工作台的「多模态」页提供自动标注、逐群收图、翻译与概率语音。新功能默认关闭。群聊收集的表情通过筛选后可跨群使用，待审核内容不会出现在发送列表。
 
@@ -88,7 +92,7 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.3.0.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.4.0.tgz` 安装本地构建包。
 
 ### 联调测试
 

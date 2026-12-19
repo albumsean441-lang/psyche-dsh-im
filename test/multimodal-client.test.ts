@@ -26,7 +26,10 @@ test('the bundled workbench saves group opt-ins, switches speech modes and never
       sent = String(init.body);
       config = parseMediaConfig(config, JSON.parse(sent), [bindingKey]);
     }
-    return Response.json({ ok: true, config: publicMediaConfig(config) });
+    return Response.json({ ok: true, config: publicMediaConfig(config), catalog: {
+      ready: true, attachments: true, unavailable: 0, models: ['pictures', 'words'].map(provider => ({
+        provider, providerName: provider, model: 'same', name: 'same', image: provider === 'pictures', text: true, declared: true,
+      })) } });
   };
   let root: any;
   let hooks: any[] = [];
@@ -60,6 +63,15 @@ test('the bundled workbench saves group opt-ins, switches speech modes and never
   form();
   effect!();
   await new Promise(resolve => setImmediate(resolve));
+  const selector = (name: string) => form().find(el => el.type === 'label' && el.props.children[0] === name)?.props.children[1];
+  const vision = selector('识图来源');
+  assert.equal(vision.props.children.length, 2);
+  assert.equal(selector('翻译来源').props.children.length, 3);
+  vision.props.onChange({ target: { value: '["pictures","same"]' } });
+  assert.equal(selector('识图模型'), undefined);
+  assert.ok(selector('翻译模型'));
+  selector('翻译来源').props.onChange({ target: { value: '["words","same"]' } });
+  assert.equal(selector('模型接口'), undefined);
   const checkbox = form().find(el => el.type === 'label' && el.props.children[1] === '测试群 · bot');
   assert.ok(checkbox);
   checkbox.props.children[0].props.onChange({ target: { checked: true } });
@@ -77,6 +89,8 @@ test('the bundled workbench saves group opt-ins, switches speech modes and never
   assert.equal(config.chatKey, 'do-not-copy');
   assert.deepEqual(config.collectGroups, [bindingKey]);
   assert.equal(config.languageMode, 'translate');
+  assert.deepEqual(config.visionRoute, { provider: 'pictures', model: 'same' });
+  assert.deepEqual(config.translationRoute, { provider: 'words', model: 'same' });
   assert.equal(config.speechProvider, 'gptSovits');
   assert.equal(config.speechEnabled, false);
 

@@ -6,7 +6,27 @@ export const providers = {
   azure: 'Azure Speech · SSML', http: '自定义 HTTP · JSON',
 } as const;
 export type SpeechProvider = keyof typeof providers;
+export interface ModelRoute {
+  provider: string;
+  model: string;
+}
+export interface ModelChoice extends ModelRoute {
+  providerName: string;
+  name: string;
+  image: boolean;
+  text: boolean;
+  declared: boolean;
+}
+export interface ModelCatalog {
+  models: ModelChoice[];
+  unavailable: number;
+  ready: boolean;
+  attachments: boolean;
+}
 export interface MediaConfig {
+  /** A null route retains the existing, independently configured HTTP model. */
+  visionRoute: ModelRoute | null;
+  translationRoute: ModelRoute | null;
   chatUrl: string;
   chatKey: string;
   visionModel: string;
@@ -38,6 +58,7 @@ export type PublicMediaConfig = Omit<MediaConfig, 'chatKey' | 'speechKey'> & {
 };
 export function defaultMediaConfig(): MediaConfig {
   return {
+    visionRoute: null, translationRoute: null,
     chatUrl: '', chatKey: '', visionModel: '', translationModel: '', tagUploads: false,
     collectGroups: [], confidence: 90, dailyLimit: 20,
     speechEnabled: false, speechUrl: '', speechKey: '', speechProvider: 'openai',
@@ -48,6 +69,12 @@ export function defaultMediaConfig(): MediaConfig {
 }
 export function publicMediaConfig({ chatKey, speechKey, ...config }: MediaConfig): PublicMediaConfig {
   return { ...config, hasChatKey: !!chatKey, hasSpeechKey: !!speechKey };
+}
+export function visionConfigured(c: MediaConfig) {
+  return !!(c.visionRoute || (c.chatUrl && c.visionModel));
+}
+export function customTranslation(c: MediaConfig) {
+  return c.translationModel || (!c.visionRoute ? c.visionModel : '');
 }
 export function supportsEmotion(provider: SpeechProvider, model: string): boolean {
   return provider === 'azure' || provider === 'http' ||
@@ -80,6 +107,17 @@ export function parseMediaConfig(previous: MediaConfig, input: Record<string, un
   for (const [key, value] of Object.entries(input)) {
     if (key === 'hasChatKey' || key === 'hasSpeechKey') continue;
     if (!Object.hasOwn(defaults, key)) invalid('未知的多模态配置项');
+    if (key === 'visionRoute' || key === 'translationRoute') {
+      if (value === null) { next[key] = null; continue; }
+      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2 ||
+          !Object.hasOwn(value, 'provider') || !Object.hasOwn(value, 'model')) invalid('DSH 模型选择无效');
+      const route = value as Record<string, unknown>;
+      const provider = text(route.provider, 256);
+      const model = text(route.model, 512);
+      if (!provider || !model) invalid('请选择完整的 DSH 模型');
+      next[key] = { provider, model };
+      continue;
+    }
     const base = defaults[key as keyof MediaConfig];
     if (typeof value !== typeof base) invalid('配置字段类型错误');
     if (key === 'readLanguages' || key === 'collectGroups') {
@@ -112,11 +150,11 @@ export function parseMediaConfig(previous: MediaConfig, input: Record<string, un
   // A saved secret may never follow a newly selected endpoint.
   if (next.chatUrl !== previous.chatUrl && input.chatKey === undefined) next.chatKey = '';
   if (next.speechUrl !== previous.speechUrl && input.speechKey === undefined) next.speechKey = '';
-  if ((next.tagUploads || next.collectGroups.length) && !(next.chatUrl && next.visionModel)) invalid('请填写识图接口和多模态模型');
+  if ((next.tagUploads || next.collectGroups.length) && !visionConfigured(next)) invalid('请选择 DSH 识图模型或填写自定义识图接口和模型');
   next.emotions &&= supportsEmotion(next.speechProvider, next.speechModel);
   if (next.speechEnabled) {
     if (!next.speechUrl) invalid('请填写语音合成接口');
-    if (next.languageMode === 'translate' && !(next.chatUrl && (next.translationModel || next.visionModel))) invalid('指定语音语言需要翻译接口与模型');
+    if (next.languageMode === 'translate' && !next.translationRoute && !(next.chatUrl && customTranslation(next))) invalid('指定语音语言需要翻译接口与模型');
     if (next.languageMode === 'original' && !next.readLanguages.length) invalid('请至少选择一个朗读语种');
     if (next.speechProvider === 'openai' && !next.speechModel) invalid('请填写语音模型名');
     if (next.speechProvider === 'gptSovits' && !next.reference) invalid('请填写合成服务端的参考音频路径');

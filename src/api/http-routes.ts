@@ -11,6 +11,7 @@
 import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CompanionSessionHub } from '../hub/session-hub.ts';
+import { validateRoutes } from '../hub/dsh-models.ts';
 import { parseMediaConfig, publicMediaConfig } from '../multimodal.ts';
 
 const MAX_JSON_BODY_BYTES = 12 * 1024 * 1024; // 12 MiB
@@ -62,7 +63,7 @@ export function createCompanionImHttpHandler(
         sendJson(res, 200, {
           ok: true,
           plugin: 'dsh-companion-im',
-          version: '0.3.0',
+          version: '0.4.0',
           bridgeConnected: Boolean(bridge),
           bridgeVersion: bridge?.pluginVersion ?? null,
           botsCount: hub.store.listBots().length,
@@ -337,15 +338,17 @@ export function createCompanionImHttpHandler(
 
       // ---------- Vision, translations and voice. No credentials in bootstrap/SSE. ----------
       if ((method === 'GET' || method === 'PATCH') && subPath === '/multimodal') {
+        const body = method === 'PATCH' ? await readJsonBody(req) : undefined;
+        const catalog = await hub.dshModels.catalog();
         if (method === 'PATCH') {
-          const body = await readJsonBody(req);
           const groups = hub.store.listBindings().filter(b => b.conversationType === 'group' && b.platform === 'qq_official');
-          const config = parseMediaConfig(hub.store.getMediaConfig(), body, groups.map(b => b.bindingKey));
+          const config = parseMediaConfig(hub.store.getMediaConfig(), body!, groups.map(b => b.bindingKey));
+          validateRoutes(config, catalog);
           hub.cancelMediaRequests();
           hub.store.saveMediaConfig(config);
           hub.sse.publish('settings_updated', { settings: hub.store.getSettings() });
         }
-        sendJson(res, 200, { ok: true, config: publicMediaConfig(hub.store.getMediaConfig()), stats: hub.stickers.stats });
+        sendJson(res, 200, { ok: true, config: publicMediaConfig(hub.store.getMediaConfig()), catalog, stats: hub.stickers.stats });
         return;
       }
 

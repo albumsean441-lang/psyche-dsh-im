@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { languages, providers, supportsEmotion, type Language, type PublicMediaConfig } from '../multimodal.ts';
+import { languages, providers, supportsEmotion, type Language, type ModelCatalog, type ModelRoute, type PublicMediaConfig } from '../multimodal.ts';
 import { apiJson, imStore, type ClientBinding, type ClientSticker } from './store.ts';
 
 const h = React.createElement;
@@ -28,12 +28,14 @@ type Draft = PublicMediaConfig & { chatKey?: string; speechKey?: string };
 interface MediaReply {
   ok: boolean;
   config: PublicMediaConfig;
+  catalog?: ModelCatalog;
   stats: { added: number; checked: number; failed: number; skipped: number };
   error?: string;
 }
 
 export function MultimodalPanel({ bindings, dryRun }: { bindings: readonly ClientBinding[]; dryRun: boolean }) {
   const [draft, setDraft] = React.useState<Draft>();
+  const [catalog, setCatalog] = React.useState<ModelCatalog>();
   const [stats, setStats] = React.useState<MediaReply['stats']>();
   const [message, setMessage] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -48,6 +50,7 @@ export function MultimodalPanel({ bindings, dryRun }: { bindings: readonly Clien
       if (!result.ok) return setMessage(result.error || '操作失败');
       setDraft(result.config);
       setStats(result.stats);
+      setCatalog(result.catalog);
       setDirty(false);
       setMessage(save ? '设置已保存，从下一次消息生效。' : '');
     } catch { setMessage('暂时无法连接 IM 服务。'); }
@@ -76,13 +79,41 @@ export function MultimodalPanel({ bindings, dryRun }: { bindings: readonly Clien
     h('h3', null, title), ...children);
   const channel = d.speechProvider;
   const selected = d.languageMode === 'translate' ? [d.targetLanguage] : d.readLanguages;
+  const routeKey = (route?: ModelRoute | null) => route ? JSON.stringify([route.provider, route.model]) : 'custom';
+  const choose = (key: 'visionRoute' | 'translationRoute') => {
+    const vision = key === 'visionRoute';
+    const value = routeKey(d[key]);
+    const options: Record<string, string> = { custom: '自定义接口 · Chat Completions' };
+    const models = catalog?.models.filter(m => vision ? catalog.attachments && m.image : m.text) ?? [];
+    for (const m of models) {
+      const provider = m.providerName === m.provider ? m.provider : m.providerName + ' (' + m.provider + ')';
+      const model = m.name === m.model ? m.model : m.name + ' (' + m.model + ')';
+      options[routeKey(m)] = 'DSH · ' + provider + ' / ' + model + (!m.declared ? ' · 输入能力未声明' : '');
+    }
+    const missing = !(value in options);
+    if (missing) options[value] = '不可用 · ' + d[key]?.provider + ' / ' + d[key]?.model;
+    return h(React.Fragment, null,
+      select(vision ? '识图来源' : '翻译来源', value, options, id => {
+        const m = models.find(row => routeKey(row) === id);
+        if (m || id === 'custom') patch({ [key]: m ? { provider: m.provider, model: m.model } : null });
+      }),
+      missing && hint('请重新选择模型。不可用时会暂停此项调用。'));
+  };
+  const custom = !d.visionRoute || !d.translationRoute;
   const chat = card('识图与翻译接口',
-    hint('使用兼容 Chat Completions 的完整地址。识图需要支持图片输入，翻译可以单独指定文本模型。'),
-    field('模型接口', d.chatUrl, v => patch({ chatUrl: v }), 'https://…/v1/chat/completions'),
-    pair(field('识图模型', d.visionModel, v => patch({ visionModel: v }), '多模态模型 ID'),
-      field('翻译模型', d.translationModel, v => patch({ translationModel: v }), '默认复用识图模型')),
-    secret('chatKey', d.hasChatKey),
-    hint('密钥只写入服务器。更换接口地址时需重新填写。远程使用 HTTPS，本机支持回环地址。'));
+    choose('visionRoute'), choose('translationRoute'),
+    hint(!catalog?.ready ? 'DSH 模型服务暂不可用。可使用自定义接口。' :
+      !catalog.attachments ? 'DSH 附件服务不可用，暂时无法使用 DSH 识图。' :
+      !catalog.models.some(m => m.image) ? '暂无可用的 DSH 识图模型。请先在 DSH 设置中为模型声明图片输入。' :
+      '识图只列出 DSH 声明支持图片输入的模型。修改 DSH 模型后可点「重新读取」。'),
+    !!catalog?.unavailable && hint(catalog.unavailable + ' 个供应商未能返回模型列表。'),
+    custom && h(React.Fragment, null,
+      field('模型接口', d.chatUrl, v => patch({ chatUrl: v }), 'https://…/v1/chat/completions'),
+      !d.visionRoute && field('识图模型', d.visionModel, v => patch({ visionModel: v }), '多模态模型 ID'),
+      !d.translationRoute && field('翻译模型', d.translationModel, v => patch({ translationModel: v }),
+        d.visionRoute ? '文本模型 ID' : '默认复用自定义识图模型'),
+      secret('chatKey', d.hasChatKey),
+      hint('自定义模型共用此地址和密钥。更换地址时需重填密钥。远程使用 HTTPS，本机支持回环地址。')));
   const library = card('上传与群聊收图',
     toggle('上传后自动识别标签', d.tagUploads, v => patch({ tagUploads: v })),
     hint('人工填写的标签优先。可在「表情包与别名库」修改标签、审核候选或移除表情。'),
@@ -124,7 +155,8 @@ export function MultimodalPanel({ bindings, dryRun }: { bindings: readonly Clien
     option('发送形式', 'delivery', { both: '文字和语音', voice: '仅语音，失败时发原文' }),
     option('朗读方式', 'languageMode', { original: '按回复原文语言朗读', translate: '固定语言，必要时翻译' }),
     d.languageMode === 'translate' ? h(React.Fragment, null, option('目标语种', 'targetLanguage', languages),
-      hint('仅翻译朗读内容。文字保留原文，异语种回复将发送到识图与翻译接口。')) :
+      choose('translationRoute'),
+      hint('只翻译待朗读的内容，文字保留原文。' + (d.translationRoute ? '' : '自定义接口在「识图与收图」中配置。'))) :
       h(React.Fragment, null, h('strong', null, '触发语种'),
         h('div', { className: 'cim-mm-langs' }, (Object.keys(languages) as Language[]).map(lang =>
           toggle(languages[lang], d.readLanguages.includes(lang), enabled => patch({

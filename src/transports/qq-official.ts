@@ -243,6 +243,8 @@ export function normalizeQqInboundMessage(
   const isOwner = Boolean(senderId && ownerOpenid && (ownerOpenid === '*' || senderId === ownerOpenid));
   const single = mentions.length === 1 && mentions[0]?.scope !== 'all' ? mentions[0] : null;
   const member = single?.member_openid;
+  const conflict = mentions.length > 1 || mentions.some((m: any) => m?.scope === 'all') ||
+    allMarkers.some(id => ![member, single?.id, single?.user_openid].includes(id));
   const original = (rawOriginal || rawContent).trim();
   const prefix = original.match(/^<@!?([^<>\s]+)>[ \t]*/u);
   const body = original.slice(prefix?.[0].length ?? 0);
@@ -252,7 +254,9 @@ export function normalizeQqInboundMessage(
     authorBot: typeof botFlag === 'boolean' ? botFlag : undefined,
     selfOnly: singleBody && addressed && !otherMarkerPresent && !otherMentionObjPresent &&
       (single?.is_you === true || (!mentions.length && rawMsg.rawEventType === 'GROUP_AT_MESSAGE_CREATE')),
-    otherMember: !addressed && single && validMember(member) && !botMentionIds.has(member) &&
+    conflictingMention: conflict || !!(single && !validMember(member)),
+    otherBot: typeof single?.bot === 'boolean' ? single.bot : undefined,
+    otherMember: !addressed && single && !conflict && validMember(member) && !botMentionIds.has(member) &&
       (!prefix || [member, single.id, single.user_openid].includes(prefix[1])) ? member : undefined,
     body: singleBody ? body : '',
     time: Date.parse(rawMsg.timestamp),

@@ -81,6 +81,8 @@ export interface CompanionInboundEnvelope {
     readonly authorBot?: boolean;
     readonly selfOnly: boolean;
     readonly otherMember?: string;
+    readonly otherBot?: boolean;
+    readonly conflictingMention?: boolean;
     readonly body: string;
     readonly time: number;
   };
