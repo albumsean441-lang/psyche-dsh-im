@@ -1,3 +1,5 @@
+[Psyche DSH IM](../README.md)　/　[手册](./README.md)　/　多模态
+
 # IM 多模态配置指南
 
 IM 0.5.0 沿用 Core 的回复判断、分段和情绪状态。识图、翻译、合成和 QQ 投递在 IM 中完成。默认不开启上传识图、群聊收图或语音合成。主模型可以继续使用纯文本模型。
@@ -84,3 +86,5 @@ QQ 群聊会并行预取图片，按消息到达顺序交给 IM。每条消息�
 | `DELETE /stickers/{id}` | 移除图库文件并阻止相同内容被再次自动收集 |
 
 [字段定义](../src/multimodal.ts) · [识图和语音协议](../src/hub/media-models.ts) · [新功能测试](../test/multimodal.test.ts) · [社会学习与机器人调用](./QQ_BOT_RESEARCH.md)
+
+[接口与事件流](./API.md) · [排查投递](./OPERATIONS.md#投递排查)

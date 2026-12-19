@@ -1,3 +1,5 @@
+[Psyche DSH IM](../README.md)　/　[手册](./README.md)　/　社会学习
+
 # 从群友示范中学习使用 QQ 机器人
 
 IM 0.5.0 把观察、审核和投送分开。所有群默认关闭。示范者使用过一个工具，不代表本机器人也有使用权限。
@@ -40,3 +42,5 @@ IM 0.5.0 把观察、审核和投送分开。所有群默认关闭。示范者�
 「腾讯已接受一次投送」只说明发送接口返回成功。客户端是否呈现 @、对方是否接收或执行需要另行验证。[部分第三方机器人会过滤其他机器人](https://www.amiyabot.com/develop/adapters/qqGroup.html)。发布验证使用模拟 QQ 传输，未向真实群发送测试消息。
 
 [学习算法](../src/social.ts) · [授权与投送](../src/hub/social-tools.ts) · [模拟群测试](../test/social.test.ts)
+
+[接口与事件流](./API.md) · [排查投递](./OPERATIONS.md#投递排查)
