@@ -173,7 +173,7 @@ test('QqOfficialTransport enforces passive cap, Markdown 40034090 fallback, voic
         if (payload.msgType === 2) {
           throw Object.assign(new Error('markdown permission denied'), { bizCode: 40034090 });
         }
-        return { id: `m_${sendCalls.length}` };
+        return { id: `m_${sendCalls.length}`, ext_info: { ref_idx: 'receipt_' + sendCalls.length } };
       },
       async sendImage() {
         throw new Error('upload blocked');
@@ -201,6 +201,10 @@ test('QqOfficialTransport enforces passive cap, Markdown 40034090 fallback, voic
     assert.equal(r1.ok, true);
     assert.equal(r1.degradedToText, true);
     assert.equal(r1.usedPassiveWindow, true);
+    assert.equal(r1.providerMessageId,'m_2');
+    assert.equal(r1.providerQuoteId,'receipt_2');
+    assert.equal((transport as any).receiptKeys({refIdx:'index-only'}).providerQuoteId,'index-only');
+    assert.equal((transport as any).receiptKeys({id:'passive'}).providerQuoteId,null);
     assert.equal(sendCalls.length, 2);
     assert.equal(sendCalls[0].payload.msgType, 2);
     assert.equal(sendCalls[1].payload.msgType, 0);

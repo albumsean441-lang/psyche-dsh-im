@@ -29,6 +29,8 @@ export interface TransportSendTarget {
 export interface TransportSendResult {
   readonly ok: boolean;
   readonly providerMessageId?: string;
+  /** Explicit null means the provider did not issue a quote key. */
+  readonly providerQuoteId?: string | null;
   readonly usedPassiveWindow: boolean;
   readonly degradedToText?: boolean;
   readonly errorCode?: 'quota_exhausted' | 'rate_limited' | 'proactive_refused' | 'not_connected' | 'upstream_error';

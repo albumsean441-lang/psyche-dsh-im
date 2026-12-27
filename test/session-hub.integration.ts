@@ -348,6 +348,15 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
       assert.deepEqual(trial.result.effective, draft.rule);
       const undo = await request('rollback', { revision: trial.result.revision });
       assert.deepEqual(undo.result.effective, base.result.effective);
+      const schedule = { revision:base.result.reserveRevision, reserve:{mode:'observe', count:2} };
+      const observed = await request('schedule',schedule);
+      assert.equal(observed.ok,true);
+      assert.deepEqual(observed.result.effective.reserve,schedule.reserve);
+      assert.equal(observed.result.window.available,base.result.window.available);
+      assert.equal((await request('schedule',schedule)).ok,false);
+      assert.equal((await request('schedule',{...schedule,layer:'session',revision:observed.result.reserveRevision})).ok,false);
+      const reset = await request('schedule',{revision:observed.result.reserveRevision,reserve:{mode:'off'}});
+      assert.deepEqual(reset.result.effective,base.result.effective);
     } finally {
       await new Promise<void>(done => server.close(() => done()));
     }

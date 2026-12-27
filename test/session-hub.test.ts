@@ -160,14 +160,15 @@ test('group delivery tracks the intended speaker and never charges a newer passi
   h.attachBridgeIfReady = () => {};
   h.processInboundBurst = async () => null;
   h.pacingScale = 1;
+  let receipt: any;
   h.explicitBridge = {
     planOutbound: () => ({planId:'plan',sanitizedText:'ok',segments:[0,1].map(index =>
       ({kind:'text',index,text:'s'+index,delayMs:index*25}))}),
-    settleDelivery(){},
+    settleDelivery(value:any){receipt=value;},
   };
   for (const [sender, direct, quote, expected] of [
     ['b',false,'','sent'], ['b',false,'other','sent'], ['a',false,'','interrupted'],
-    ['b',true,'','interrupted'], ['b',false,'receipt','interrupted'],
+    ['b',true,'','interrupted'], ['b',false,'receipt','interrupted'], ['b',false,'passive','sent'],
   ] as const) {
     const window = {lastPassiveMsgId:'original',lastPassiveMsgAt:Date.now(),lastPassiveUsedCount:0};
     hub.store.updateBinding(room.bindingKey,window);
@@ -176,8 +177,8 @@ test('group delivery tracks the intended speaker and never charges a newer passi
       getStatus:()=>({state:'connected'}),stop:async()=>{},
       async sendSegment(target:any) {
         targets.push(target.passiveMsgId);
-        if (targets.length === 1) return {ok:true,providerMessageId:'receipt',usedPassiveWindow:true};
-        return {ok:true,providerMessageId:'next',usedPassiveWindow:true};
+        if (targets.length === 1) return {ok:true,providerMessageId:'passive',providerQuoteId:'receipt',usedPassiveWindow:true};
+        return {ok:true,providerMessageId:'next',providerQuoteId:null,usedPassiveWindow:true};
       },
     });
     const draft = {sender:'a',started:Date.now(),canRedirect:false,redirected:false,sent:false};
@@ -186,6 +187,8 @@ test('group delivery tracks the intended speaker and never charges a newer passi
     await hub.handleInboundEnvelope({platform:'qq_official',botId:'bot',senderId:sender,chatId:'room',
       conversationType:'group',messageId:'new',text:'next',directMentioned:direct,replyToMessageId:quote||undefined});
     assert.equal((await result).status,expected);
+    assert.equal(receipt.providerMessageIds[0],'passive');
+    assert.deepEqual(receipt.providerQuoteIds,['receipt']);
     assert.deepEqual(targets,expected==='sent'?['original','original']:['original']);
     assert.equal(hub.store.getBinding(room.bindingKey)?.lastPassiveUsedCount,0);
   }
@@ -229,6 +232,41 @@ test('turn-end consumes silence only for that turn, including late or duplicate 
   emit('turn/end',2);
   emit('turn/end',2);
   assert.deepEqual(sent,[['dm','reply2',2]]);
+});
+
+test('a late group mention owns its next turn and never overwrites the silent draft', async t => {
+  const hub = offlineHub(t) as any;
+  const binding = hub.bindExistingSession({ botId:'bot',chatId:'group',conversationType:'group',sessionId:'g' });
+  const sent: any[] = [], queued: any[] = [], steered: any[] = [];
+  hub.resolveBridge = () => ({consumeSilence: (_:string,n:number) => n === 1});
+  hub.resolveLiveAgent = async () => ({
+    followup: (msg:any) => queued.push(msg), steer: (msg:any) => steered.push(msg),
+  });
+  hub.deliverAssistantReply = async (_:string,text:string,opts:any) => sent.push([text,opts.turnNo,opts.draft.sender,opts.deliverToQq]);
+  const put = (sender:string,direct=false) => hub.submitInboundToDsh(binding, {
+    platform:'qq_official',botId:'bot',chatId:'group',conversationType:'group',
+    senderId:sender,text:'test',directMentioned:direct,messageId:sender,
+  },{deliverToQq:direct,draft:{sender}});
+  const emit = (type:string,data:any) => hub.onSessionEvent('g',{type,data});
+  const claim = (turn:number) => emit('user/message',queued[turn-1]);
+  const reply = (turn:number) => emit('assistant/message',{turn,message:{content:[{type:'text',text:'reply'+turn}]}});
+  const end = (turn:number) => emit('turn/end',{turn,reason:{kind:'completed'}});
+  await put('A');claim(1);reply(1);
+  await put('B',true);await put('C');
+  assert.equal(queued.length,3);assert.equal(steered.length,0);
+  assert.equal(hub.turnBuffers.get('g').draft.sender,'A');
+  end(1);claim(2);reply(2);end(1);end(2);claim(3);reply(3);end(3);
+  assert.deepEqual(sent,[['reply2',2,'B',true],['reply3',3,'C',false]]);
+  assert.equal(hub.queuedGroupInputs.size,0);
+  await put('failure');
+  emit('turn/start',{turn:4});claim(4);
+  emit('turn/end',{turn:4,reason:{kind:'error',error:{message:'early turn failure'}}});
+  assert.equal(hub.runningSessions.has('g'),false);
+  assert.equal(hub.turnBuffers.get('g').draft,undefined);
+  assert.equal(sent.length,2);
+  hub.resolveBridge=()=>null;
+  await put('D');await put('E');
+  assert.equal(steered.length,1);
 });
 
 test('a slow semantic decision cannot flush a superseded burst twice', async t => {

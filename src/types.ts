@@ -54,6 +54,22 @@ export interface InboundMediaAttachment {
 
 export type DisplayNameSource = 'manual' | 'self' | 'card' | 'peers' | 'account' | 'fallback';
 
+/** Optional narrowing of background material for a spontaneous social turn. */
+export type AmbientFocus = 'current' | 'same_speaker' | 'discussion';
+
+/** Ephemeral local context, oldest first. 0 = delivered assistant, 1 = current
+ * speaker, 2+ = other participants. These ordinals are never identity evidence. */
+export interface GroupHistoryTurn {
+  readonly speaker: number;
+  readonly ageMs: number;
+  readonly text: string;
+  readonly image: boolean;
+  readonly toPeer?: boolean;
+  readonly service?: boolean;
+  /** Admitted for processing, not a delivery receipt. */
+  readonly entered?: boolean;
+}
+
 export interface CompanionInboundEnvelope {
   readonly platform: ImPlatformKind;
   readonly botId: string;
@@ -169,6 +185,8 @@ export interface DeliveryReceiptReport {
   readonly interrupted: boolean;
   readonly outcomeCode: string;
   readonly providerMessageIds?: readonly string[];
+  /** Quote keys can be distinct from passive message IDs. [] means unavailable. */
+  readonly providerQuoteIds?: readonly string[];
   readonly failedReason?: string | null;
   readonly settledAtIso?: string;
 }
@@ -194,6 +212,7 @@ export interface PsycheCompanionBridgeLike {
     readonly sessionId: string;
     readonly envelope: CompanionInboundEnvelope;
     readonly recentTurns?: readonly string[];
+    readonly groupHistory?: readonly GroupHistoryTurn[];
     readonly nowIso?: string;
   }): Promise<{
     readonly shouldEnter: boolean;
@@ -202,6 +221,7 @@ export interface PsycheCompanionBridgeLike {
     readonly directMentioned: boolean;
     readonly harassmentVerdict: string;
     readonly willingnessScore: number | null;
+    readonly ambientFocus?: AmbientFocus;
     readonly decisionBackend: string | null;
     readonly debouncePolicy: {
       readonly enabled: boolean;
@@ -212,6 +232,9 @@ export interface PsycheCompanionBridgeLike {
     };
   }>;
   consumeSilence?(sessionId: string, turn: number): boolean;
+  /** In-process only. Reserve a same-speaker continuation until DSH records its user message. */
+  tryJoinGroupTurn?(sessionId: string, turn: number, chatId: string, senderId: string, messageId: string): boolean;
+  releaseGroupInput?(sessionId: string, messageId: string): void;
   debounceDelay?(input: {
     group: boolean;
     parts: readonly string[];
@@ -336,6 +359,9 @@ export interface TimelineBubble {
 }
 
 export interface ImTimelineEntry {
+  readonly deliveredAtIso?: string;
+  readonly isThirdPartyBot?: boolean;
+  readonly addressedElsewhere?: boolean;
   readonly id: string;
   readonly messageIndex?: string;
   readonly sessionId: string;

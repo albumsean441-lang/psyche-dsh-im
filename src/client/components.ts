@@ -382,6 +382,8 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
   const [draft, setDraft] = React.useState<Record<string, string>>({});
   const [hours, setHours] = React.useState(1);
   const [adaptive, setAdaptive] = React.useState(false);
+  const [reserveMode, setReserveMode] = React.useState('off');
+  const [reserveCount, setReserveCount] = React.useState('4');
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState('');
   const reset = () => { setMessage(''); setView((v: any) => v && { ...v, token: null }); };
@@ -393,15 +395,20 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
       const rule = Object.fromEntries(Object.entries(draft).map(([key, value]) =>
         [key, value.trim() ? Number(value) : null]));
       const result = await imStore.groupTrial(sessionId, {
-        action, layer: target, rule, hours, adaptive, token: view?.token, revision: view?.revision,
+        action, layer: target, rule, hours, adaptive, token: view?.token,
+        revision: action === 'schedule' ? view?.reserveRevision : view?.revision,
+        reserve: action === 'schedule' ? { mode: reserveMode, count: Number(reserveCount) } : undefined,
       });
       setView(result);
       if (action !== 'preview') {
         setAdaptive(false);
-        setDraft(Object.fromEntries(Object.entries(result.effective).map(([k, v]) => [k, String(v)])));
+        setReserveMode(result.effective.reserve?.mode ?? 'off');
+        setReserveCount(String(result.effective.reserve?.count ?? 4));
+        setDraft(Object.fromEntries(['threshold', 'daily', 'interval'].map(k => [k, String(result.effective[k])])));
       }
       if (action === 'apply') setMessage('已生效，到期自动恢复继承。');
       if (action === 'rollback') setMessage('已撤销，当前规则已刷新。');
+      if (action === 'schedule') setMessage('已保存本群的晚间预留设置。');
     } catch (err) {
       reset();
       setMessage(err instanceof Error ? err.message : '操作失败，请刷新');
@@ -420,6 +427,28 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
     view && h(React.Fragment, null,
       h('div', null, '生效来源 · ' + (sources[view.source] ?? view.source),
         h('div', null, `阈值 ${view.effective.threshold}　已用 ${view.used}/${view.effective.daily} 次　间隔 ${view.effective.interval} 秒`)),
+      layer === 'audience' && view.window && h('fieldset', { disabled: busy, style: { display: 'grid', gap: 6, minWidth: 0 } },
+        h('legend', null, '本群晚间预留 · 持续生效'),
+        h('div', null, '北京时间 08 点重置，20 点释放预留。总额不变，直接回复不占用。仅观察时照常发言。'),
+        h('select', { className: 'cim-select', value: reserveMode, 'aria-label': '晚间预留模式',
+          onChange: (e: any) => { reset(); setReserveMode(e.target.value); } },
+          h('option', { value: 'off' }, '关闭'), h('option', { value: 'observe' }, '仅观察'),
+          h('option', { value: 'enforce' }, '启用分时额度')),
+        reserveMode !== 'off' && h('label', null, '预留次数',
+          h('input', { className: 'cim-input', type: 'number', min: 1, max: 199, step: 1, value: reserveCount,
+            onChange: (e: any) => { reset(); setReserveCount(e.target.value); } })),
+        h('div', { className: 'cim-muted-text' },
+          `当前可用 ${view.window.available} 次。近 100 条跳过中，预留拦截 ${view.skips.reserved} 次，额度抽查 ${view.sampled} 次，本地规则达到回复线 ${view.above} 次。`),
+        view.evening && h('div', { className: 'cim-muted-text' }, view.evening.sampled
+          ? `近 7 天 20–24 点，满足其他条件但额度用尽的 ${view.evening.sampled} 条消息中，本地规则有 ${view.evening.above} 条达到回复线。`
+          : '近 7 天没有晚间补评样本。仅观察或启用后，20–24 点额度用尽时会在本地补评。'),
+        button('保存本群预留设置', 'schedule')),
+      view.quotes && h('div', { className: 'cim-muted-text' },
+        `近 ${view.quotes.delivered} 次完整投送，原发言者引用确认 ${view.quotes.confirmed} 次，纠正 ${view.quotes.corrected} 次。`),
+      view.failures && h('details', null,
+        h('summary', null, `近 ${view.scoredAccepted + view.scoredSkipped} 次插话评分中，HTTP 分类器回退 ${Object.values(view.failures as Record<string, number>).reduce((n, v) => n + v, 0)} 次`),
+        h('div', { className: 'cim-muted-text' },
+          `配置 ${view.failures.configuration}　超时 ${view.failures.timeout}　网络 ${view.failures.network}　HTTP 状态 ${view.failures.http}　响应格式 ${view.failures.invalid_json}　缺少分数 ${view.failures.missing_score}`)),
       h('select', { className: 'cim-select', value: layer, disabled: busy, 'aria-label': '试验范围',
         onChange: (e: any) => { setLayer(e.target.value); setView(null); void submit('inspect', e.target.value); } },
         h('option', { value: 'audience' }, '整个群聊'), h('option', { value: 'session' }, '仅此会话')),
@@ -443,7 +472,7 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
           onChange: (e: any) => { reset(); setAdaptive(e.target.checked); } }), '负反馈较多时允许阈值上调最多 0.05'),
         view.token ? h(React.Fragment, null,
           h('div', { role: 'status' },
-            `${layer === 'session' ? '此会话' : '本群'}试用 ${hours} 小时。今日剩余额度 ${view.remaining} 次。近 ${view.scored} 次有评分的决断中，${view.crossed} 次会跨过新阈值。${view.scoredAccepted == null ? "" : "其中放行 " + view.scoredAccepted + " 次，跳过 " + view.scoredSkipped + " 次。"}实际发送仍受其他规则限制。`),
+            `${layer === 'session' ? '此会话' : '本群'}试用 ${hours} 小时。当前可用额度 ${view.remaining} 次。近 ${view.scored} 次有评分的决断中，${view.crossed} 次会跨过新阈值。${view.scoredAccepted == null ? "" : "其中放行 " + view.scoredAccepted + " 次，跳过 " + view.scoredSkipped + " 次。"}实际发送仍受其他规则限制。`),
           button('确认限时试用', 'apply', true))
           : button('预览影响', 'preview'))));
 }

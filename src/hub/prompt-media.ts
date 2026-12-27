@@ -1,3 +1,4 @@
+import type { AmbientFocus } from '../types.ts';
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -13,15 +14,81 @@ interface AttachmentRef {
   readonly attachmentId: string;
 }
 interface AttachmentService {
+  readonly normalizationPolicy?: unknown;
+  readImage?(ref: AttachmentRef): Promise<{ ref: AttachmentRef }>;
   readonly imageLimits?: {
     readonly maxImageBytes?: number;
     readonly maxImagesPerMessage?: number;
     readonly maxMessageImageBytes?: number;
   };
-  admitPromptContent(parts: { type: 'image'; data: string; mediaType: string; name: string }[]):
+  admitPromptContent(parts: ({ type: 'image'; data: string; mediaType: string; name: string } |
+    { type: 'image'; attachment: AttachmentRef; encodedBytes: number })[]):
     Promise<readonly { type: string; attachment?: AttachmentRef }[]>;
 }
 type PromptImage = { type: 'image'; attachment: AttachmentRef };
+
+type Entry = { ref: AttachmentRef; used: number };
+type Pool = { service: AttachmentService; entries: Map<string,Entry> };
+
+/** Bounded per-hub reference cache. The caller still checks file contents,
+ * current visibility, author selection and per-message budgets on every turn. */
+export class AmbientImageCache {
+  private readonly rooms = new Map<string, Pool>();
+  private readonly clock: () => number;
+
+  constructor(clock: () => number = Date.now) { this.clock = clock; }
+
+  clear() { this.rooms.clear(); }
+
+  async admit(scope: string, service: AttachmentService, hash: string, buf: Buffer, mediaType: string, name: string) {
+    const now = this.clock();
+    for (const [room, pool] of this.rooms) {
+      for (const [key, e] of pool.entries) {
+        if (now < e.used || now - e.used > HISTORY_MS) pool.entries.delete(key);
+      }
+      if (!pool.entries.size) this.rooms.delete(room);
+    }
+    const previous = this.rooms.get(scope);
+    const pool: Pool = previous?.service === service ? previous : { service, entries: new Map() };
+    this.rooms.delete(scope);
+    this.rooms.set(scope, pool);
+    if (this.rooms.size > 128) this.rooms.delete(this.rooms.keys().next().value!);
+    let key: string | undefined;
+    if (service.readImage) {
+      try {
+        key = JSON.stringify([hash, mediaType, name, buf.length, service.imageLimits, service.normalizationPolicy]);
+      } catch { /* Opaque host policies must never prevent ordinary admission. */ }
+    }
+    const remember = (key: string, ref: AttachmentRef) => {
+      pool.entries.delete(key);
+      pool.entries.set(key, { ref, used: now });
+      if (pool.entries.size > 4) pool.entries.delete(pool.entries.keys().next().value!);
+    };
+    const old = key && pool.entries.get(key);
+    if (old && key && service.readImage) {
+      pool.entries.delete(key);
+      try {
+        // The host verifies the stored object and integrity. A stored part
+        // alone only checks batch limits and does not prove liveness.
+        const live = await service.readImage(old.ref);
+        if (live.ref?.attachmentId === old.ref.attachmentId) {
+          const [part] = await service.admitPromptContent([
+            { type: 'image', attachment: live.ref, encodedBytes: buf.length },
+          ]);
+          if (part?.type === 'image' && part.attachment?.attachmentId === old.ref.attachmentId) {
+            remember(key, part.attachment);
+            return part;
+          }
+        }
+      } catch { /* Collected object or unavailable API. Re-admit the verified local source. */ }
+    }
+    const [part] = await service.admitPromptContent([{type:'image', data:buf.toString('base64'), mediaType, name}]);
+    if (key && part?.type === 'image' && part.attachment?.attachmentId) {
+      remember(key, part.attachment);
+    }
+    return part;
+  }
+}
 
 /** One bounded set per user turn. Only durable DSH references may enter the transcript. */
 class TurnImages {
@@ -37,7 +104,8 @@ class TurnImages {
     this.warn = warn;
   }
 
-  async add(file: string | undefined, name?: string, cached = false): Promise<number | undefined> {
+  async add(file: string | undefined, name?: string, cached = false,
+    ambient?: { cache: AmbientImageCache; scope: string }): Promise<number | undefined> {
     const limits = this.svc?.imageLimits;
     if (!file || !this.svc?.admitPromptContent || this.attempts >= 12) return;
     if (this.blocks.length >= Math.min(4, limits?.maxImagesPerMessage ?? 4)) return;
@@ -56,9 +124,12 @@ class TurnImages {
       const mediaType = sniffMimeType(buf);
       if (!mediaType.startsWith('image/')) return;
       // Isolate rejections: a broken GIF must not turn the other images into text.
-      const [part] = await this.svc.admitPromptContent([{
-        type: 'image', data: buf.toString('base64'), mediaType, name: basename(name || file),
-      }]);
+      const display = basename(name || file);
+      const part = ambient && cached
+        ? await ambient.cache.admit(ambient.scope, this.svc, hash, buf, mediaType, display)
+        : (await this.svc.admitPromptContent([{
+            type: 'image', data: buf.toString('base64'), mediaType, name: display,
+          }]))[0];
       if (part?.type !== 'image' || !part.attachment?.attachmentId) return;
       this.bytes += buf.length;
       const index = this.blocks.push({ type: 'image', attachment: part.attachment });
@@ -84,11 +155,13 @@ function imageNote(index?: number): string {
 }
 
 export async function buildPromptMedia(opts: {
+  ambientFocus?: AmbientFocus;
   binding: ImBindingRecord;
   envelope: CompanionInboundEnvelope;
   history: readonly ImTimelineEntry[];
   mediaDir: string;
   service?: AttachmentService;
+  cache?: AmbientImageCache;
   warn: (message: string) => void;
 }) {
   const { binding, envelope, history, mediaDir } = opts;
@@ -129,8 +202,16 @@ export async function buildPromptMedia(opts: {
       const age = now - Date.parse(e.createdAt);
       return age >= 0 && age <= HISTORY_MS;
     };
+    // Context used to decide *when* to join need not all be attached to
+    // the answer. Never replace the current image or an explicit quote.
+    const focus = envelope.directMentioned || envelope.replyToMessageId || quoteImages.length
+      ? undefined : opts.ambientFocus;
     const ambient: ImTimelineEntry[] = [];
     for (const e of scoped) {
+      if (focus === 'current') break;
+      if (focus && (!recent(e) || e.source === 'dsh_web' || e.source === 'local_debug' || e.isThirdPartyBot ||
+          e.addressedElsewhere || e.skipReason === 'mentioned_other_member' || e.skipReason?.includes('third_party_bot'))) continue;
+      if (focus === 'same_speaker' && (e.senderId !== envelope.senderId || now - Date.parse(e.createdAt) > 30_000)) break;
       if (e.direction === 'outbound') break;
       if (e.direction === 'inbound' && e.status === 'skipped' && e !== quoted) ambient.push(e);
       if (ambient.length >= 12) break;
@@ -141,7 +222,7 @@ export async function buildPromptMedia(opts: {
     const canInclude = (e: ImTimelineEntry) => e.status === 'skipped' && recentPicture(e);
     // A follow-up such as “刚才那张图呢” may come after the bot already replied.
     // Never guess a different picture when the user supplied a quote or a new upload.
-    const allowAmbient = !envelope.replyToMessageId && !quoteImages.length;
+    const allowAmbient = !focus && !envelope.replyToMessageId && !quoteImages.length;
     // Reserve the image budget for the author's own uploads when explicitly requested.
     // A missing/expired image must not silently resolve to somebody else's photograph.
     const own = allowAmbient && OWN_UPLOAD.test(envelope.text) &&
@@ -175,7 +256,7 @@ export async function buildPromptMedia(opts: {
       const media: string[] = [];
       const includeImages = allowAmbient && (own ? ownSelection.has(e) : canInclude(e));
       for (const b of e.bubbles) {
-        if (b.kind === 'text') continue;
+        if (b.kind === 'text' || focus) continue;
         if (b.kind !== 'image') {
           media.push(b.kind === 'voice' ? '[语音]' : `[${b.kind}]`);
           continue;
@@ -185,7 +266,10 @@ export async function buildPromptMedia(opts: {
           continue;
         }
         const before = images.blocks.length;
-        media.push(imageNote(await images.add(cachedFile(mediaDir, b), undefined, true)));
+        const ambientRef = opts.cache && !own && e.senderId && binding.botId
+          ? { cache: opts.cache, scope: JSON.stringify([binding.botId, binding.bindingKey, binding.sessionId]) }
+          : undefined;
+        media.push(imageNote(await images.add(cachedFile(mediaDir, b), undefined, true, ambientRef)));
         historyImages += images.blocks.length - before;
       }
       if (!body && !media.length) continue;

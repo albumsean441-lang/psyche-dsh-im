@@ -16,6 +16,8 @@
  *   - Pre-built sticker/image/voice pipeline ready for Phase 2 (`psyche-core` ①②④)
  */
 
+import type { AmbientFocus } from '../types.ts';
+import { groupHistory } from './group-history.ts';
 import { SocialTools } from './social-tools.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -56,7 +58,7 @@ import {
   QQ_OFFICIAL_CAPABILITIES,
 } from '../types.ts';
 import type { CompanionSseBus } from './sse-bus.ts';
-import { buildPromptMedia } from './prompt-media.ts';
+import { AmbientImageCache, buildPromptMedia } from './prompt-media.ts';
 import { canSendSticker } from '../multimodal.ts';
 import { DshMediaModels } from './dsh-models.ts';
 import { MediaModels } from './media-models.ts';
@@ -212,6 +214,12 @@ export class CompanionSessionHub {
   private readonly inboundTails = new Map<string, Promise<void>>();
   private readonly turnBuffers = new Map<string, SessionTurnBuffer>();
   private readonly runningSessions = new Set<string>();
+  private readonly ambientImages = new AmbientImageCache();
+  // DSH claims one followup per turn. Do not overwrite the running turn's
+  // visibility, redirect guard or draft when a later group message arrives.
+  private readonly queuedGroupInputs = new Map<string, {
+    sessionId: string; draft?: GroupDraft; deliverToQqOverride: boolean; lastSource: ImTimelineEntry['source'];
+  }>();
   private readonly activeDeliveries = new Map<string, { controller: AbortController; speaker?: string; receipts: string[] }>();
   private readonly imOriginIds = new Map<string, number>();
 
@@ -361,6 +369,8 @@ export class CompanionSessionHub {
     this.pendingBursts.clear();
     this.groupDrafts.clear();
     this.inboundTails.clear();
+    this.queuedGroupInputs.clear();
+    this.ambientImages.clear();
     for (const delivery of this.activeDeliveries.values()) {
       delivery.controller.abort();
     }
@@ -789,11 +799,14 @@ export class CompanionSessionHub {
     const bridge = this.resolveBridge();
 
     let shouldEnter = true;
+    let ambientFocus: AmbientFocus | undefined;
     let skipReason: string | null = null;
     if (bridge) {
       bridge.ensureImScopeBound(sessionId, merged);
-      const recentTurns = this.store
-        .getTimeline(sessionId, 8)
+      const group = merged.conversationType === 'group';
+      const history = this.store.getTimeline(sessionId, group ? 40 : 8);
+      const recentTurns = history.slice(-8)
+        .filter(e => !group || (e.bindingKey === binding.bindingKey && e.conversationType === 'group'))
         .filter((e) => e.direction !== 'system' && (e.direction !== 'outbound' || e.status==='sent') && e.text.trim().length > 0)
         .map((e) => `${e.direction === 'outbound' ? 'assistant' : e.senderName}: ${e.text.slice(0, 140)}`);
       try {
@@ -805,14 +818,22 @@ export class CompanionSessionHub {
           sessionId,
           envelope: { ...merged, canAskGroupTerm },
           recentTurns,
+          ...(group && { groupHistory: groupHistory(history, sessionId, binding.bindingKey, merged.senderId,
+            merged.receivedAtIso ? Date.parse(merged.receivedAtIso) : Date.now()) }),
           nowIso: merged.receivedAtIso,
         });
         shouldEnter = gate.shouldEnter;
+        if (group && !gate.directMentioned && !merged.directMentioned && !merged.replyToMessageId) {
+          ambientFocus = gate.ambientFocus;
+        }
         skipReason = gate.skipReason;
         if (!shouldEnter && (skipReason === 'fast_gate:group_explicit_refusal_cooldown' ||
             skipReason === 'fast_gate:group_quiet_active')) {
           const active = this.turnBuffers.get(sessionId)?.draft;
           if (active && !active.sent) active.muted = true;
+          for (const pending of this.queuedGroupInputs.values()) {
+            if (pending.sessionId === sessionId && pending.draft) pending.draft.muted = true;
+          }
           this.activeDeliveries.get(sessionId)?.controller.abort();
         }
       } catch (err) {
@@ -826,7 +847,7 @@ export class CompanionSessionHub {
     }
 
     const entry = this.recordInboundTimeline(binding, merged, 'sent', null);
-    await this.submitInboundToDsh(binding, merged, { deliverToQq: binding.syncEnabled, draft });
+    await this.submitInboundToDsh(binding, merged, { deliverToQq: binding.syncEnabled, draft, ambientFocus });
     return entry;
   }
 
@@ -868,6 +889,8 @@ export class CompanionSessionHub {
       senderName: envelope.senderName || envelope.senderId,
       senderNameSource: envelope.senderNameSource,
       groupCardPresent: envelope.groupCardPresent,
+      isThirdPartyBot: envelope.isThirdPartyBot,
+      addressedElsewhere: !!envelope.mentionsOtherOnly || (!!envelope.replyToMessageId && !envelope.directMentioned),
       conversationType: envelope.conversationType,
       directMentioned: envelope.directMentioned,
       text: envelope.text,
@@ -1029,7 +1052,10 @@ export class CompanionSessionHub {
   private pruneImOrigins(): void {
     const now = Date.now();
     for (const [id, exp] of this.imOriginIds) {
-      if (exp <= now) this.imOriginIds.delete(id);
+      if (exp <= now) {
+        this.imOriginIds.delete(id);
+        this.queuedGroupInputs.delete(id);
+      }
     }
   }
 
@@ -1053,6 +1079,7 @@ export class CompanionSessionHub {
   private async buildDshPromptBlocks(
     binding: ImBindingRecord,
     envelope: CompanionInboundEnvelope,
+    ambientFocus?: AmbientFocus,
   ): Promise<Array<{ type: 'text'; text: string } | { type: 'image'; attachment: any }>> {
     const parts: string[] = [];
     parts.push(
@@ -1073,13 +1100,14 @@ export class CompanionSessionHub {
       })}</dsh_im_source>`,
     );
     const media = await buildPromptMedia({
-      binding,
+      binding, ambientFocus,
       envelope,
       history: envelope.conversationType === 'group' || envelope.replyToMessageId
         ? this.store.getTimeline(binding.sessionId, 40)
         : [],
       mediaDir: this.store.mediaDir,
       service: safeGetCtxService(this.dshCtx, 'attachments'),
+      cache: this.ambientImages,
       warn: (message) => this.logger.warn?.(message),
     });
     if (media.context) parts.push(media.context);
@@ -1109,6 +1137,10 @@ export class CompanionSessionHub {
       }
     }
     this.runningSessions.delete(existing.sessionId);
+    this.ambientImages.clear();
+    for (const [id, queued] of this.queuedGroupInputs) {
+      if (queued.sessionId === existing.sessionId) this.queuedGroupInputs.delete(id);
+    }
     this.turnBuffers.delete(existing.sessionId);
     this.activeDeliveries.get(existing.sessionId)?.controller.abort();
 
@@ -1146,7 +1178,7 @@ export class CompanionSessionHub {
   private async submitInboundToDsh(
     binding: ImBindingRecord,
     envelope: CompanionInboundEnvelope,
-    opts: { readonly deliverToQq: boolean; readonly draft?: GroupDraft },
+    opts: { readonly deliverToQq: boolean; readonly draft?: GroupDraft; readonly ambientFocus?: AmbientFocus },
   ): Promise<boolean> {
     let activeBinding = binding;
     let agent = await this.resolveLiveAgent(activeBinding.sessionId);
@@ -1166,16 +1198,11 @@ export class CompanionSessionHub {
     }
 
     if (opts.draft?.redirected) return false;
-    const turnBuf = this.getOrCreateTurnBuffer(activeBinding.sessionId);
-    turnBuf.draft = opts.draft;
-    turnBuf.deliverToQqOverride = opts.deliverToQq;
-    turnBuf.lastSource = envelope.platform === 'local_im' ? 'local_debug' : 'qq_official';
-
     const msgId = `cim_${randomUUID()}`;
     this.pruneImOrigins();
     this.imOriginIds.set(msgId, Date.now() + ORIGIN_TTL_MS);
 
-    const content = await this.buildDshPromptBlocks(activeBinding, envelope);
+    const content = await this.buildDshPromptBlocks(activeBinding, envelope, opts.ambientFocus);
     if (opts.draft?.redirected) return false;
     const message = {
       id: msgId,
@@ -1194,17 +1221,37 @@ export class CompanionSessionHub {
       },
     };
 
-    const isBusy = this.runningSessions.has(activeBinding.sessionId);
-    if (isBusy && typeof agent.steer === 'function') {
-      await agent.steer(message);
-    } else {
-      this.runningSessions.add(activeBinding.sessionId);
-      try {
-        await agent.followup(message);
-      } catch (err) {
-        this.runningSessions.delete(activeBinding.sessionId);
-        throw err;
-      }
+    const sid = activeBinding.sessionId;
+    const isBusy = this.runningSessions.has(sid);
+    // Only a continuation from the same person may join a live group turn.
+    // Reserve the input synchronously so a competing skip cannot conclude
+    // until DSH has claimed the text. Older bridges take the safe queue path.
+    const bridge = envelope.conversationType === 'group' ? this.resolveBridge() : null;
+    const guarded = !!bridge?.consumeSilence;
+    const buf = this.turnBuffers.get(sid);
+    const joining = guarded && isBusy && envelope.platform === 'qq_official' &&
+      !envelope.directMentioned && !envelope.replyToMessageId && !envelope.isThirdPartyBot &&
+      !envelope.attachments?.length && !envelope.replyImages?.length &&
+      buf?.draft?.sender === envelope.senderId && !buf.draft.muted && !buf.draft.redirected &&
+      buf.deliverToQqOverride === opts.deliverToQq && typeof agent.steer === 'function' &&
+      !Array.from(this.queuedGroupInputs.values()).some(item => item.sessionId === sid) &&
+      !!bridge.releaseGroupInput && bridge.tryJoinGroupTurn?.(sid, buf.lastTurn, envelope.chatId, envelope.senderId, msgId);
+    const context = {
+      draft: opts.draft, deliverToQqOverride: opts.deliverToQq,
+      lastSource: envelope.platform === 'local_im' ? 'local_debug' as const : 'qq_official' as const,
+    };
+    if (guarded) this.queuedGroupInputs.set(msgId, { sessionId: sid, ...context });
+    if (!guarded || !isBusy) Object.assign(this.getOrCreateTurnBuffer(sid), context);
+    this.runningSessions.add(sid);
+    try {
+      if (isBusy && (!guarded || joining) && typeof agent.steer === 'function') await agent.steer(message);
+      else await agent.followup(message);
+    } catch (err) {
+      if (joining) bridge?.releaseGroupInput?.(sid, msgId);
+      this.queuedGroupInputs.delete(msgId);
+      this.imOriginIds.delete(msgId);
+      if (!isBusy) this.runningSessions.delete(sid);
+      throw err;
     }
     return true;
   }
@@ -1237,11 +1284,35 @@ export class CompanionSessionHub {
       this.store.getBindingBySessionId(normalizeSessionKey(rawSessionId));
     const sid = binding?.sessionId ?? rawSessionId;
 
+    if (event.type === 'turn/start') {
+      // A queued turn can fail before its first assistant message. Do not
+      // let the previous turn number swallow its completion/error event.
+      const buf = this.turnBuffers.get(sid);
+      const turn = Number(event.data?.turn);
+      if (buf && Number.isSafeInteger(turn) && turn > buf.lastTurn) {
+        buf.lastTurn = turn;
+        buf.finalText = '';
+        buf.fallbackToolText = '';
+        buf.sawToolCall = false;
+      }
+      return;
+    }
+
     if (event.type === 'user/message') {
       const d = event.data ?? {};
       const msgId = String(d.id ?? d.message?.id ?? '');
       const srcKind = d.source?.kind ?? d.message?.source?.kind;
       if (srcKind === SOURCE_KIND || (msgId && this.imOriginIds.has(msgId))) {
+        const queued = this.queuedGroupInputs.get(msgId);
+        if (queued?.sessionId === sid) {
+          this.queuedGroupInputs.delete(msgId);
+          this.resolveBridge()?.releaseGroupInput?.(sid, msgId);
+          const buf = this.getOrCreateTurnBuffer(sid);
+          buf.draft = queued.draft;
+          buf.deliverToQqOverride = queued.deliverToQqOverride;
+          buf.lastSource = queued.lastSource;
+          this.runningSessions.add(sid);
+        }
         return; // Prevent echo loop for IM-originated user turns
       }
       const userText = extractMessageText(d.message);
@@ -1302,6 +1373,7 @@ export class CompanionSessionHub {
       const completed = !d.reason || d.reason.kind === 'completed';
       if (!completed) {
         if (buf) {
+          buf.draft = undefined;
           buf.finalText = '';
           buf.fallbackToolText = '';
           buf.deliverToQqOverride = null;
@@ -1492,8 +1564,9 @@ export class CompanionSessionHub {
     this.activeDeliveries.get(sessionId)?.controller.abort();
     const abort = new AbortController();
     const providerMessageIds: string[] = [];
+    const providerQuoteIds: string[] = [];
     this.activeDeliveries.set(sessionId, {
-      controller: abort, speaker: opts.draft?.sender, receipts: providerMessageIds,
+      controller: abort, speaker: opts.draft?.sender, receipts: providerQuoteIds,
     });
 
     const bubbles = [...initialBubbles];
@@ -1582,6 +1655,8 @@ export class CompanionSessionHub {
           if (opts.draft) opts.draft.sent = true;
           if (res.usedPassiveWindow) passiveUsed++;
           if (res.providerMessageId) providerMessageIds.push(res.providerMessageId);
+          const quote = res.providerQuoteId === undefined ? res.providerMessageId : res.providerQuoteId;
+          if (quote) providerQuoteIds.push(quote);
           if (res.degradedToText && seg.kind === 'voice') {
             bubbles[i] = { kind: 'text', text: seg.text, delayMs: seg.delayMs };
             mediaNotice = '语音投递失败，已改发文字';
@@ -1635,10 +1710,13 @@ export class CompanionSessionHub {
             : 'SM_UPSTREAM_OUTAGE'
         : 'DELIVERED_OK';
 
+    const settledAtIso = new Date().toISOString();
     const updated =
       this.store.updateTimelineEntry(sessionId, entry.id, {
         bubbles,
         status,
+        ...(wantExternalSend && !effectiveDryRun && status === 'sent' && deliveredCount > 0 &&
+            deliveredCount === totalCount && { deliveredAtIso: settledAtIso }),
         errorText: failedReason ?? mediaNotice,
       }) ?? { ...entry, bubbles, status, errorText: failedReason ?? mediaNotice };
 
@@ -1652,8 +1730,9 @@ export class CompanionSessionHub {
       interrupted,
       outcomeCode,
       providerMessageIds,
+      providerQuoteIds,
       failedReason,
-      settledAtIso: new Date().toISOString(),
+      settledAtIso,
     });
 
     this.sse.publish('timeline_updated', { entry: updated, binding }, sessionId);

@@ -10,7 +10,7 @@ import { CompanionMediaPipeline } from '../src/transports/media-pipeline.ts';
 import { normalizeQqInboundMessage } from '../src/transports/qq-official.ts';
 import type { CompanionInboundEnvelope, ImTimelineEntry } from '../src/types.ts';
 
-function setup(t: TestContext, limits = {}, disabled = false) {
+function setup(t: TestContext, limits = {}, disabled = false, bridge: any = null) {
   const dir = mkdtempSync(join(tmpdir(), 'cim-context-'));
   const store = new CompanionImStateStore(dir);
   const media = new CompanionMediaPipeline(store);
@@ -30,7 +30,7 @@ function setup(t: TestContext, limits = {}, disabled = false) {
   };
   const hub = new CompanionSessionHub({
     config: { dataDir: dir, workspaceDir: dir, ownerPresetId: 'owner', socialPresetId: 'social' },
-    store, media, sse: new CompanionSseBus(0), debounceWindowMs: 0, bridge: null,
+    store, media, sse: new CompanionSseBus(0), debounceWindowMs: 0, bridge,
     dshCtx: { get: name => name === 'agents' ? { get: () => agent } : name === 'attachments' && !disabled ? service : undefined },
     logger: { warn: s => warnings.push(s) },
   });
@@ -60,8 +60,76 @@ function setup(t: TestContext, limits = {}, disabled = false) {
     assert.ok(content.slice(1).every(p => p.attachment?.attachmentId && !('data' in p)));
     return { text: content[0].text as string, ids: content.slice(1).map(p => p.attachment.attachmentId) };
   }
-  return { store, binding, media, warnings, prompts, pic, incoming, ask };
+  return { store, binding, media, warnings, prompts, pic, incoming, ask, service, hub };
 }
+
+test('an IM gate can narrow spontaneous prompt material without losing the current upload or expanding classifier history', async t=>{
+  const calls:any[]=[];
+  const stub={
+    subscribeEvents:()=>()=>{},setOutboxTransport:()=>()=>{},ensureImScopeBound:()=>{},
+    async evaluateInbound(p:any){
+      calls.push(p);
+      return {shouldEnter:true,directMentioned:p.envelope.directMentioned,
+        ambientFocus:p.envelope.text==='好耶！'?'current':'same_speaker'};
+    },
+  };
+  const {incoming,pic,hub,ask}=setup(t,{},false,stub);
+  for(let n=12;n>1;n--)await incoming({senderId:'another',text:'无关讨论'+n},-n);
+  await incoming({senderId:'another',attachments:[pic(21)]},-1);
+  hub.upsertBot({botId:'bot',groupPolicy:'allow_interject'});
+  const cheer=await ask('好耶！',{directMentioned:false});
+  assert.equal(calls[0].recentTurns.length,7);
+  assert.equal(calls[0].groupHistory.length,12);
+  assert.equal(calls[0].groupHistory.at(-1).speaker,2);
+  assert.equal(calls[0].groupHistory.at(-1).image,true);
+  assert.deepEqual(cheer.ids,[]);
+  assert.doesNotMatch(cheer.text,/无关讨论|图片未附/);
+  const own=await ask('我刚拍的',{directMentioned:false,attachments:[pic(22)]});
+  assert.deepEqual(own.ids,['image-22']);
+  assert.doesNotMatch(own.text,/无关讨论/);
+  const direct=await ask('这张图拍的是什么？');
+  assert.ok(direct.ids.includes('image-21'));
+});
+
+test('ambient refs are revalidated, scoped and evicted without changing image numbers',async t=>{
+  const {service,pic,incoming,ask}=setup(t);
+  const svc=service as any;
+  const original=service.admitPromptContent;
+  let saves=0,checks=0,missing=false;
+  svc.readImage=async(ref:any)=>{checks++;if(missing)throw Error('collected');return {ref};};
+  svc.admitPromptContent=async(parts:any[])=>{
+    if(parts[0].attachment){assert.equal(parts[0].encodedBytes,8);return parts;}
+    saves++;return original(parts);
+  };
+  const picture=pic(1);
+  await incoming({attachments:[picture],messageIndex:'42'},-3);
+  const a=await ask('大家的图片呢？'), b=await ask('大家的图片呢？');
+  assert.deepEqual(a.ids,['image-1']);assert.deepEqual(b.ids,a.ids);
+  assert.deepEqual([saves,checks],[1,1]);
+  missing=true;
+  assert.deepEqual((await ask('大家的图片呢？')).ids,a.ids);
+  assert.deepEqual([saves,checks],[2,2]);
+  missing=false;
+  await ask('看看引用',{replyToMessageId:'42'});
+  await ask('我之前发的那张图');
+  assert.deepEqual([saves,checks],[4,2]);
+  svc.imageLimits.maxMessageImageBytes=7;
+  assert.deepEqual((await ask('大家的图片呢？')).ids,[]);
+  svc.imageLimits.maxMessageImageBytes=1024;
+  assert.deepEqual((await ask('大家的图片呢？')).ids,a.ids);
+  assert.equal(saves,5);
+  const {AmbientImageCache}=await import('../src/hub/prompt-media.ts');
+  let clock=0;const cache=new AmbientImageCache(()=>clock);
+  const use=(room:string,id:number)=>cache.admit(room,svc,'test'+id,Buffer.alloc(8,id),'image/jpeg','p.jpg');
+  await use('room',1);await use('room',1);
+  await use('other',1);
+  assert.deepEqual([saves,checks],[7,3]);
+  clock=600001;await use('room',1);
+  assert.equal(saves,8);
+  for(let i=2;i<=5;i++)await use('room',i);
+  await use('room',1);
+  assert.equal(saves,13);
+});
 
 test('a personal image follow-up keeps the speaker, a group question keeps the group', async t => {
   const { pic, incoming, ask } = setup(t);

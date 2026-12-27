@@ -1,6 +1,6 @@
 # Psyche DSH IM 技术手册
 
-[返回首页](../README.md)　·　**IM 0.5.0**　·　[配套 Core 0.8.0](https://github.com/albumsean441-lang/psyche-core/tree/main/docs)
+[返回首页](../README.md)　·　**IM 0.6.0**　·　[配套 Core 0.9.0](https://github.com/albumsean441-lang/psyche-core/tree/main/docs)
 
 从 QQ 消息到 DSH 会话，再到发回群里的气泡，可以沿四个标识向前或向后查。先在时间线上找到绑定和消息，之后再看模型请求和渠道回执。
 
@@ -23,6 +23,16 @@
 | `planId` | 关联一份发送计划及其结算 | 每个气泡的渠道消息 ID |
 
 ## 版本变化
+
+### 0.6.0 · 同群上下文与图片归属
+
+建议搭配 [PsycheCore 0.9.0](https://github.com/albumsean441-lang/psyche-core/releases/tag/v0.9.0)。沿用桥接协议 v1，旧版 Core 和独立 IM 可以继续处理消息。
+
+- **同群上下文**　用临时序号区分说话人，给 Core 本地决策提供最近 10 分钟内最多 40 条记录。保留图片占位、明确的第三方指向与成功送达时间。外部分数请求的文本摘要仍最多取 8 条。
+- **图片取用**　按本轮对话目的收紧附带的背景图片，减少把其他人的图当成本次分享。明确引用和本轮上传优先。重复附件经过校验后复用。
+- **轮次与投递**　后到的直接点名独立处理。只有完整的外部送达才作为已回复证据。试运行、失败和中断不计入成功送达。
+
+保留原来的群策略与多模态开关。更新前请备份插件目录、配置和 IM 数据。详见 [运维说明](https://github.com/albumsean441-lang/psyche-dsh-im/blob/v0.6.0/docs/OPERATIONS.md)。
 
 ### 0.5.0 · 群聊图文顺序与逐轮投递
 
