@@ -17,12 +17,13 @@
  */
 
 import type { AmbientFocus } from '../types.ts';
-import { groupHistory } from './group-history.ts';
+import { GroupPeerTracker } from './group-peers.ts';
+import { groupDecisionTurns, groupHistory } from './group-history.ts';
 import { SocialTools } from './social-tools.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { basename } from 'node:path';
-import type { CompanionImStateStore } from '../state-store.ts';
+import {bindingAudience,type CompanionImStateStore} from '../state-store.ts';
 import { resolveDisplayName } from '../room-names.ts';
 import type {
   ImTransport,
@@ -215,6 +216,7 @@ export class CompanionSessionHub {
   private readonly turnBuffers = new Map<string, SessionTurnBuffer>();
   private readonly runningSessions = new Set<string>();
   private readonly ambientImages = new AmbientImageCache();
+  private readonly peerTracker = new GroupPeerTracker();
   // DSH claims one followup per turn. Do not overwrite the running turn's
   // visibility, redirect guard or draft when a later group message arrives.
   private readonly queuedGroupInputs = new Map<string, {
@@ -322,7 +324,11 @@ export class CompanionSessionHub {
       this.sse.publish(ev.type || 'companion_event', ev, sid);
     });
 
-    this.detachOutboxTransport = bridge.setOutboxTransport((receipt) => this.deliverProactiveOutbox(receipt));
+    this.detachOutboxTransport = bridge.setOutboxTransport(async receipt => {
+      const outcome=await this.deliverProactiveOutbox(receipt);
+      // Older bridges cannot persist a dry run. Never tell them it was sent.
+      return outcome==='dry_run' && !bridge.supportsOutboxDryRun ? 'channel_ignored' : outcome;
+    },{reportsDryRun:true});
     this.logger.info?.(`[companion-im] attached to psyche-core bridge v${bridge.pluginVersion}`);
     return true;
   }
@@ -371,6 +377,7 @@ export class CompanionSessionHub {
     this.inboundTails.clear();
     this.queuedGroupInputs.clear();
     this.ambientImages.clear();
+    this.peerTracker.clear();
     for (const delivery of this.activeDeliveries.values()) {
       delivery.controller.abort();
     }
@@ -483,8 +490,22 @@ export class CompanionSessionHub {
           logger: this.logger,
         });
     const offInbound = transport.onInbound((env, arrivedAtMs) => {
-      if (this.disposed || env.botId !== bot.botId || this.transports.get(bot.botId) !== transport ||
-          this.social.accept(env)) return;
+      if (this.disposed || env.botId !== bot.botId || this.transports.get(bot.botId) !== transport) return;
+      const consumed = this.social.accept(env);
+      if (env.platform === 'qq_official' && env.conversationType === 'group' && env.qqEvent) {
+        try {
+          const settings = this.store.getSettings();
+          const active = this.store.getBot(env.botId);
+          const binding = this.store.getBinding(env.botId + ':group:' + env.chatId);
+          const bridge = this.resolveBridge();
+          if (bridge?.recordGroupInteraction && settings.globalEnabled && !settings.globalDryRun &&
+              active?.enabled && !active.dryRun && binding && !binding.dryRun) {
+            const event = this.peerTracker.observe(env, binding, consumed);
+            if (event) bridge.recordGroupInteraction(event);
+          }
+        } catch { this.logger.warn?.('[companion-im] skipped group interaction summary'); }
+      }
+      if (consumed) return;
       const { qqEvent: _transportEvidence, ...message } = env;
       this.stickers.observe(message);
       void this.handleInboundEnvelope(message, { arrivedAtMs });
@@ -805,8 +826,9 @@ export class CompanionSessionHub {
       bridge.ensureImScopeBound(sessionId, merged);
       const group = merged.conversationType === 'group';
       const history = this.store.getTimeline(sessionId, group ? 40 : 8);
-      const recentTurns = history.slice(-8)
-        .filter(e => !group || (e.bindingKey === binding.bindingKey && e.conversationType === 'group'))
+      const at = merged.receivedAtIso ? Date.parse(merged.receivedAtIso) : Date.now();
+      const recentTurns = group ? groupDecisionTurns(history, sessionId, binding.bindingKey, merged.senderId, at)
+        : history.slice(-8)
         .filter((e) => e.direction !== 'system' && (e.direction !== 'outbound' || e.status==='sent') && e.text.trim().length > 0)
         .map((e) => `${e.direction === 'outbound' ? 'assistant' : e.senderName}: ${e.text.slice(0, 140)}`);
       try {
@@ -818,8 +840,7 @@ export class CompanionSessionHub {
           sessionId,
           envelope: { ...merged, canAskGroupTerm },
           recentTurns,
-          ...(group && { groupHistory: groupHistory(history, sessionId, binding.bindingKey, merged.senderId,
-            merged.receivedAtIso ? Date.parse(merged.receivedAtIso) : Date.now()) }),
+          ...(group && { groupHistory: groupHistory(history, sessionId, binding.bindingKey, merged.senderId, at) }),
           nowIso: merged.receivedAtIso,
         });
         shouldEnter = gate.shouldEnter;
@@ -837,7 +858,12 @@ export class CompanionSessionHub {
           this.activeDeliveries.get(sessionId)?.controller.abort();
         }
       } catch (err) {
-        this.logger.warn?.('[companion-im] bridge.evaluateInbound failed, defaulting to enter:', err);
+        // An exception is not evidence that an unsolicited reply was invited.
+        if (group && (!merged.directMentioned || merged.isThirdPartyBot)) {
+          shouldEnter = false;
+          skipReason = 'group_decision_unavailable';
+        }
+        this.logger.warn?.('[companion-im] bridge.evaluateInbound failed, enter=' + shouldEnter, err);
       }
     }
 
@@ -1508,7 +1534,7 @@ export class CompanionSessionHub {
         planId: `plan_${randomUUID().slice(0, 10)}`,
         sessionId,
         roleId: 'companion-default',
-        audienceId: binding ? `im:qq:${binding.conversationType === 'group' ? 'group' : 'dm'}:${binding.chatId}` : `session:${sessionId}`,
+        audienceId: binding ? bindingAudience(binding) : `session:${sessionId}`,
         fieldType: binding?.conversationType === 'group' ? 'public_group' : 'private_dm',
         sanitizedText: rawText.trim(),
         segments: [{ kind: 'text', index: 0, text: rawText.trim(), delayMs: 0 }],
@@ -1775,29 +1801,21 @@ export class CompanionSessionHub {
 
   async deliverProactiveOutbox(
     receipt: ProactiveOutboxEnvelope,
-  ): Promise<'sent' | 'waiting' | 'channel_ignored' | 'channel_gone'> {
-    const binding =
-      (receipt.targetSessionId ? this.store.getBindingBySessionId(receipt.targetSessionId) : null) ??
-      this.store.findBindingByAudienceId(receipt.audienceId);
-
+  ): Promise<'sent' | 'dry_run' | 'waiting' | 'channel_ignored' | 'channel_gone'> {
+    const binding = receipt.targetSessionId ? this.store.getBindingBySessionId(receipt.targetSessionId)
+      : this.store.findBindingByAudienceId(receipt.audienceId);
     if (!binding) return 'channel_gone';
+    if (receipt.audienceId!==bindingAudience(binding)) return 'channel_gone';
     const bot = this.store.getBot(binding.botId);
     if (!bot) return 'channel_gone';
 
     const settings = this.store.getSettings();
     const effectiveDryRun = Boolean(settings.globalDryRun || binding.dryRun || bot.dryRun);
-    if (!bot.allowProactive || !binding.syncEnabled) {
-      if (effectiveDryRun) {
-        this.appendProactiveTimeline(binding, receipt, 'dry_run', null);
-        return 'sent';
-      }
-      return 'channel_ignored';
-    }
-
     if (effectiveDryRun) {
       this.appendProactiveTimeline(binding, receipt, 'dry_run', null);
-      return 'sent';
+      return 'dry_run';
     }
+    if (!bot.allowProactive || !binding.syncEnabled) return 'channel_ignored';
 
     if (!settings.globalEnabled || !bot.enabled) return 'waiting';
     const transport = this.transports.get(bot.botId);
@@ -1875,7 +1893,7 @@ export class CompanionSessionHub {
         {
           kind: 'text',
           text: receipt.text,
-          delivered: status === 'sent' || status === 'dry_run',
+          delivered: status === 'sent',
           providerMessageId: providerMessageId ?? undefined,
         },
       ],

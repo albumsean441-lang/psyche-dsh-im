@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
 import { createCompanionImHttpHandler } from '../src/api/http-routes.ts';
 import { CompanionSessionHub } from '../src/hub/session-hub.ts';
+import { normalizeQqInboundMessage } from '../src/transports/qq-official.ts';
 import { CompanionSseBus } from '../src/hub/sse-bus.ts';
 import { CompanionImStateStore } from '../src/state-store.ts';
 import { parseMediaConfig } from '../src/multimodal.ts';
@@ -372,6 +373,23 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
 
     // 4d. Binding rename syncs DSH session title too
     const renamed = await hub.renameBinding('bot_1:group:GROUP_1', '开发测试群');
+    if (bridge.recordGroupInteraction) {
+      // An @-only group never submits these peer events to the model.
+      const before = followups.length;
+      const peer = (n: number, author: string, target: string, quote?: string) => normalizeQqInboundMessage({
+        groupOpenid:'GROUP_1', senderId:author, senderIsBot:false, messageId:'peer_'+n, msgIdx:'p'+n,
+        refMsgIdx:quote, timestamp:new Date(Date.now()+n).toISOString(), content:'<@'+target+'> 同群测试',
+        mentions:[{member_openid:target}],
+      }, 'bot_1', new Set(), '')!;
+      mockTransport.receive(peer(1, 'A', 'B'));
+      mockTransport.receive(peer(2, 'B', 'A', 'p1'));
+      mockTransport.receive(peer(2, 'B', 'A', 'p1'));
+      await new Promise(done => setImmediate(done));
+      const counts = runtime.storage.connection.prepare('SELECT sum(mentions) AS m, sum(replies) AS r FROM group_peer_links').get();
+      assert.equal(counts.m,1);
+      assert.equal(counts.r,1);
+      assert.equal(followups.length,before);
+    }
     assert.equal(renamed?.title, '开发测试群');
     assert.equal(createdSessions.find((s) => s.sessionId === grpSession!.sessionId)?.title, '开发测试群');
 
@@ -390,6 +408,21 @@ test('CompanionSessionHub E2E with real psyche-core: Preset isolation, 0ms silen
     assert.equal(sentAfterOutbox, sentBeforeOutbox + 1);
     const ownerTimeline = store.getTimeline(ownerSid);
     assert.ok(ownerTimeline.some((e) => e.source === 'proactive_outbox' && e.text.includes('记得喝点热水呀')));
+    store.updateSettings({globalDryRun:true});
+    const simulated=bridge.enqueueProactiveTest({audienceId:'im:qq:dm:OWNER_1',targetSessionId:ownerSid,text:'模拟搭话'});
+    await bridge.flushOutbox();
+    const simRow=runtime.storage.domain.getProactiveOutbox(simulated.messageId);
+    assert.equal(simRow.deliveredAt,null);
+    assert.equal(simRow.followupStatus,'none');
+    assert.equal(simRow.status,'channel_ignored');
+    if(bridge.supportsOutboxDryRun) assert.equal(JSON.parse(simRow.metadataJson).deliveryMode,'dry_run');
+    assert.equal(store.getTimeline(ownerSid).at(-1)?.status,'dry_run');
+    assert.equal(store.getTimeline(ownerSid).at(-1)?.bubbles[0].delivered,false);
+    store.updateSettings({globalDryRun:false});
+    const mismatch=bridge.enqueueProactiveTest({audienceId:'im:qq:group:GROUP_1',targetSessionId:ownerSid,text:'错误目标'});
+    await bridge.flushOutbox();
+    assert.equal(runtime.storage.domain.getProactiveOutbox(mismatch.messageId).status,'channel_gone');
+    assert.equal(mockTransport.sentSegments.length+mockTransport.sentProactive.length,sentAfterOutbox);
 
     // 6. Mid-delivery interruption when a new inbound message arrives during paced multi-bubble sending
     const pacedHub = new CompanionSessionHub({

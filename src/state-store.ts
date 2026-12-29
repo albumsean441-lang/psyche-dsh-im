@@ -27,6 +27,11 @@ import type {
 
 import type { SocialRoom } from './social.ts';
 
+export function bindingAudience(binding:Pick<ImBindingRecord,'platform'|'conversationType'|'chatId'>) {
+  const channel=binding.platform==='qq_official'?'qq':binding.platform;
+  return 'im:'+channel+':'+(binding.conversationType==='group'?'group':'dm')+':'+binding.chatId;
+}
+
 export interface CompanionImPersistedState {
   version: 1;
   bots: Record<string, ImBotRecord>;
@@ -190,16 +195,8 @@ export class CompanionImStateStore {
   }
 
   findBindingByAudienceId(audienceId: string): ImBindingRecord | null {
-    // Matches `im:qq:dm:<chatId>` or `im:qq:group:<chatId>`
-    const parts = audienceId.split(':');
-    if (parts.length >= 4 && parts[0] === 'im') {
-      const convType = parts[2] === 'group' ? 'group' : 'direct';
-      const chatId = parts.slice(3).join(':');
-      for (const b of Object.values(this.state.bindings)) {
-        if (b.conversationType === convType && b.chatId === chatId) return b;
-      }
-    }
-    return null;
+    const matches=Object.values(this.state.bindings).filter(b=>bindingAudience(b)===audienceId);
+    return matches.length===1 ? matches[0] : null;
   }
 
   upsertBinding(record: ImBindingRecord): ImBindingRecord {

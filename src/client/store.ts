@@ -94,6 +94,7 @@ export interface ClientTimelineEntry {
   readonly skipReason?: string | null;
   readonly errorText?: string | null;
   readonly planId?: string | null;
+  readonly deliveredAtIso?: string;
   readonly moodDesc?: string | null;
   readonly createdAt: string;
 }

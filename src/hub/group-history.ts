@@ -31,3 +31,20 @@ export function groupHistory(
   }
   return result.sort((a,b) => b.ageMs - a.ageMs);
 }
+
+/** The external classifier gets a separate, smaller window. Filter AFTER
+ * slicing so skipped rows can never pull older local-only messages into it. */
+export function groupDecisionTurns(
+  rows: readonly ImTimelineEntry[], sessionId: string, bindingKey: string,
+  senderId: string, now: number,
+): string[] {
+  return groupHistory(rows.slice(-8), sessionId, bindingKey, senderId, now)
+    .filter(row => !row.service && !row.toPeer && row.text &&
+      !/^(?:[/!#]\S|\[(?:卡片消息|合并转发|QQ小程序|JSON消息|XML消息)\])/iu.test(row.text))
+    .map(row => {
+      const speaker = row.speaker === 0 ? 'assistant' : 'speaker' + row.speaker;
+      const body = row.text.replace(/https?:\/\/\S+|<@[^>]*>|@\S+|\d{7,}/giu, '…')
+        .replace(/\s+/gu, ' ').trim().slice(0, 140);
+      return speaker + ': ' + body;
+    });
+}

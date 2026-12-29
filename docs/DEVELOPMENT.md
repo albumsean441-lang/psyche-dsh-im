@@ -13,14 +13,14 @@ npm test
 npm pack
 ```
 
-也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.6.0.tgz` 安装本地构建包。
+也可通过 `dsh plugin --profile web add ./dsh-companion-im-0.7.0.tgz` 安装本地构建包。
 
 ### 联调测试
 
 `npm test` 可独立运行。跨仓库测试会加载 Core 的 `lib/index.js`，使用临时 SQLite、模拟 DSH 会话和模拟 QQ 传输，无需机器人凭证。默认在同级目录 `../dsh-companion-lab` 查找 Core。若使用其他路径，请把环境变量 `PSYCHE_CORE_DIR` 指向 Core 仓库根目录。
 
 ```bash
-git clone --branch v0.9.0 https://github.com/albumsean441-lang/psyche-core.git ../dsh-companion-lab
+git clone --branch v0.10.0 https://github.com/albumsean441-lang/psyche-core.git ../dsh-companion-lab
 npm run test:integration
 ```
 

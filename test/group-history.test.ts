@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type { ImTimelineEntry } from '../src/types.ts';
-import { groupHistory } from '../src/hub/group-history.ts';
+import { groupHistory, groupDecisionTurns } from '../src/hub/group-history.ts';
 
 const at=Date.parse('2026-12-22T10:00:00Z');
 const ago=(ms:number)=>new Date(at-ms).toISOString();
@@ -10,6 +10,17 @@ const row=(extra:Partial<ImTimelineEntry>={}):ImTimelineEntry=>({
   senderName:'display-name',conversationType:'group',text:'hello',bubbles:[],createdAt:ago(1000),status:'skipped',...extra,
 });
 const read=(items:ImTimelineEntry[])=>groupHistory(items,'s','room','member-id',at);
+test('external history uses eight positions at most and cannot backfill local-only, peer or service rows',()=>{
+  const turns=groupDecisionTurns([
+    row({text:'older secret'}), row({senderId:'B',text:'someone https://private.example/ @member 12345678'}),
+    row({text:'member words'}),row({text:'private log',source:'local_debug'}),
+    row({text:'private exchange',addressedElsewhere:true}),
+    row({text:'service',isThirdPartyBot:true}),row({text:'other group',bindingKey:'other'}),
+    row({text:'missed',direction:'outbound',status:'sent'}),
+    row({text:'actual reply',direction:'outbound',status:'sent',deliveredAtIso:ago(30)}),
+  ],'s','room','member-id',at);
+  assert.deepEqual(turns,['speaker2: someone … … …','speaker1: member words','assistant: actual reply']);
+});
 test('one group, one binding, bounded time, opaque per-call speakers, scoped service and peer markers',()=>{
   const items=[row({text:'',bubbles:[{kind:'image',assetUrl:'private/path'}]}),
     row({senderId:'other',createdAt:ago(2000)}),

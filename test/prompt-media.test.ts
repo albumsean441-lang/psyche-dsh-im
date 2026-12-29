@@ -79,6 +79,7 @@ test('an IM gate can narrow spontaneous prompt material without losing the curre
   hub.upsertBot({botId:'bot',groupPolicy:'allow_interject'});
   const cheer=await ask('好耶！',{directMentioned:false});
   assert.equal(calls[0].recentTurns.length,7);
+  assert.ok(calls[0].recentTurns.every((line:string)=>line.startsWith('speaker2: ')));
   assert.equal(calls[0].groupHistory.length,12);
   assert.equal(calls[0].groupHistory.at(-1).speaker,2);
   assert.equal(calls[0].groupHistory.at(-1).image,true);
@@ -89,6 +90,18 @@ test('an IM gate can narrow spontaneous prompt material without losing the curre
   assert.doesNotMatch(own.text,/无关讨论/);
   const direct=await ask('这张图拍的是什么？');
   assert.ok(direct.ids.includes('image-21'));
+});
+
+test('a Core exception does not grant spontaneous entry, explicit requests still work', async t=>{
+  const stub={subscribeEvents:()=>()=>{},setOutboxTransport:()=>()=>{},ensureImScopeBound:()=>{},
+    async evaluateInbound(){throw new Error('gate offline');}};
+  const {incoming,hub,ask,prompts}=setup(t,{},false,stub);
+  hub.upsertBot({botId:'bot',groupPolicy:'allow_interject'});
+  const row=await incoming({text:'好耶！'});
+  assert.equal(row.entry?.skipReason,'group_decision_unavailable');
+  assert.equal(prompts.length,0);
+  await ask('帮我看一下这段话');
+  assert.equal(prompts.length,1);
 });
 
 test('ambient refs are revalidated, scoped and evicted without changing image numbers',async t=>{

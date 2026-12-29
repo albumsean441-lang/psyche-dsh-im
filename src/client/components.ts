@@ -6,6 +6,7 @@
 import * as React from 'react';
 import { canSendSticker } from '../multimodal.ts';
 import { StickerGallery } from './media.ts';
+import { GroupAudit } from './group-audit.ts';
 import {
   imStore,
   type ClientAlias,
@@ -62,6 +63,8 @@ function formatTime(iso?: string | null): string {
 
 function statusBadge(entry: ClientTimelineEntry) {
   if (entry.source === 'proactive_outbox') {
+    if (entry.status==='dry_run') return h('span',{className:'cim-tag info'},'主动搭话 · 试运行');
+    if (entry.status==='failed') return h('span',{className:'cim-tag err'},'主动搭话 · 发送失败');
     return h('span', { className: 'cim-tag purple' }, '主动搭话');
   }
   if (entry.status === 'skipped') {
@@ -376,7 +379,7 @@ export function ImComposerBar(props: {
   );
 }
 
-function GroupTrialPanel({ sessionId }: { sessionId: string }) {
+function GroupTrialPanel({ sessionId,detail }: { sessionId: string; detail:ClientSessionDetail }) {
   const [layer, setLayer] = React.useState('audience');
   const [view, setView] = React.useState<any>(null);
   const [draft, setDraft] = React.useState<Record<string, string>>({});
@@ -427,6 +430,9 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
     view && h(React.Fragment, null,
       h('div', null, '生效来源 · ' + (sources[view.source] ?? view.source),
         h('div', null, `阈值 ${view.effective.threshold}　已用 ${view.used}/${view.effective.daily} 次　间隔 ${view.effective.interval} 秒`)),
+      view.admissions && h(GroupAudit,{key:layer,audit:view.admissions,detail}),
+      !!view.legacyAccepted && h('div',{className:'cim-muted-text'},'最近评分中有 '+view.legacyAccepted+' 条仅有旧版生成记录，未计入放行明细。'),
+      !!view.locked && h('div',{className:'cim-muted-text'},'有 '+view.locked+' 条明确否决，不受阈值试调影响。'),
       layer === 'audience' && view.window && h('fieldset', { disabled: busy, style: { display: 'grid', gap: 6, minWidth: 0 } },
         h('legend', null, '本群晚间预留 · 持续生效'),
         h('div', null, '北京时间 08 点重置，20 点释放预留。总额不变，直接回复不占用。仅观察时照常发言。'),
@@ -444,7 +450,7 @@ function GroupTrialPanel({ sessionId }: { sessionId: string }) {
           : '近 7 天没有晚间补评样本。仅观察或启用后，20–24 点额度用尽时会在本地补评。'),
         button('保存本群预留设置', 'schedule')),
       view.quotes && h('div', { className: 'cim-muted-text' },
-        `近 ${view.quotes.delivered} 次完整投送，原发言者引用确认 ${view.quotes.confirmed} 次，纠正 ${view.quotes.corrected} 次。`),
+        `含点名回复在内，近 ${view.quotes.delivered} 次完整投送，原发言者引用确认 ${view.quotes.confirmed} 次，纠正 ${view.quotes.corrected} 次。`),
       view.failures && h('details', null,
         h('summary', null, `近 ${view.scoredAccepted + view.scoredSkipped} 次插话评分中，HTTP 分类器回退 ${Object.values(view.failures as Record<string, number>).reduce((n, v) => n + v, 0)} 次`),
         h('div', { className: 'cim-muted-text' },
@@ -519,7 +525,7 @@ export function PsycheStatusCard(props: {
     'div',
     { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
     props.detail.binding?.conversationType === 'group' &&
-      h(GroupTrialPanel, { key: props.sessionId, sessionId: props.sessionId }),
+      h(GroupTrialPanel, { key: JSON.stringify([props.sessionId,props.detail.binding.bindingKey]), sessionId: props.sessionId,detail:props.detail }),
     h(
       'div',
       { className: 'cim-card' },
@@ -571,7 +577,7 @@ export function PsycheStatusCard(props: {
         h(
           'button',
           { type: 'button', className: 'cim-btn sm', onClick: () => void imStore.flushOutbox(props.sessionId) },
-          '立即刷新投递',
+          '尝试发送到期消息',
         ),
       ),
       pendingOutbox.length > 0

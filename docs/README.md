@@ -1,6 +1,6 @@
 # Psyche DSH IM 技术手册
 
-[返回首页](../README.md)　·　**IM 0.6.0**　·　[配套 Core 0.9.0](https://github.com/albumsean441-lang/psyche-core/tree/main/docs)
+[返回首页](../README.md)　·　**IM 0.7.0**　·　[配套 Core 0.10.0](https://github.com/albumsean441-lang/psyche-core/tree/main/docs)
 
 从 QQ 消息到 DSH 会话，再到发回群里的气泡，可以沿四个标识向前或向后查。先在时间线上找到绑定和消息，之后再看模型请求和渠道回执。
 
@@ -23,6 +23,14 @@
 | `planId` | 关联一份发送计划及其结算 | 每个气泡的渠道消息 ID |
 
 ## 版本变化
+
+### 0.7.0 · 群友互动摘要与主动插话审计
+
+建议搭配 [PsycheCore 0.10.0](https://github.com/albumsean441-lang/psyche-core/releases/tag/v0.10.0)。
+
+- 已绑定并开启同步的 QQ 群可以将结构化 @ 与同一会话内可靠配对的引用交给 Core 汇总。引用优先，同一条消息不会对同一人重复计数。过滤已知机器人和自指，不从正文猜关系。
+- IM 工作台显示主动插话放行记录，区分候选、放行和实际送达。改进同群发言顺序和引用上下文的判断。
+- 沿用协议 v1 和原有设置。没有新版 Core 时跳过互动汇总。升级前请备份 IM 数据、配置和插件目录。
 
 ### 0.6.0 · 同群上下文与图片归属
 

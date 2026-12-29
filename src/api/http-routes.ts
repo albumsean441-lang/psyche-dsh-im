@@ -11,6 +11,7 @@
 import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CompanionSessionHub } from '../hub/session-hub.ts';
+import { bindingAudience } from '../state-store.ts';
 import { validateRoutes } from '../hub/dsh-models.ts';
 import { parseMediaConfig, publicMediaConfig } from '../multimodal.ts';
 
@@ -63,7 +64,7 @@ export function createCompanionImHttpHandler(
         sendJson(res, 200, {
           ok: true,
           plugin: 'dsh-companion-im',
-          version: '0.6.0',
+          version: '0.7.0',
           bridgeConnected: Boolean(bridge),
           bridgeVersion: bridge?.pluginVersion ?? null,
           botsCount: hub.store.listBots().length,
@@ -416,7 +417,7 @@ export function createCompanionImHttpHandler(
         const audienceId =
           String(body.audienceId ?? '').trim() ||
           (binding
-            ? `im:qq:${binding.conversationType === 'group' ? 'group' : 'dm'}:${binding.chatId}`
+            ? bindingAudience(binding)
             : `session:${sessionId || 'default'}`);
         const receipt = bridge.enqueueProactiveTest({
           audienceId,

@@ -7,7 +7,7 @@
   <sub>腾讯官方 QQ 机器人 · DeepSeek Harness · 私聊与群聊</sub>
 </p>
 <p align="center">
-  <a href="https://github.com/albumsean441-lang/psyche-dsh-im/releases/tag/v0.6.0"><img src="./docs/art/release.svg" height="26" alt="v0.6.0"></a>
+  <a href="https://github.com/albumsean441-lang/psyche-dsh-im/releases/tag/v0.7.0"><img src="./docs/art/release.svg" height="26" alt="v0.7.0"></a>
   <a href="./package.json"><img src="./docs/art/runtime.svg" height="26" alt="Node.js 24+"></a>
   <a href="./LICENSE"><img src="./docs/art/license.svg" height="26" alt="AGPL-3.0-only"></a>
 </p>
@@ -16,10 +16,10 @@
 </p>
 
 **Psyche DSH IM** 把 QQ 对话接到 DSH 的会话里。扫码或填写机器人凭证，通过 WebSocket 收消息，无需开放公网回调端口。你可以在工作台核对原消息、附件、发言人和每段回复的投递状态。
-> **[0.6.0](./docs/README.md) · 群聊里，谁发的图？**　同群消息顺序和送达时间帮助 Core 判断该接哪句话。主动搭话时可以只带当前成员的分享，减少串图。
+> **[0.7.0](./docs/README.md) · 谁在回应谁？**　用 QQ 的 @ 和引用为互动图提供群内证据。在工作台查看主动插话的放行原因和送达结果。
 
 
-| 单独安装 IM | 搭配 [PsycheCore 0.9.0](https://github.com/albumsean441-lang/psyche-core) |
+| 单独安装 IM | 搭配 [PsycheCore 0.10.0](https://github.com/albumsean441-lang/psyche-core) |
 | --- | --- |
 | QQ 收发、会话绑定、群名片、图片上下文、试运行和分段回执 | 增加群聊决策、长期记忆、逐轮静默、语义等待、插话试验与主动消息队列 |
 
@@ -28,8 +28,8 @@
 准备好 DSH 和满足宿主要求的 **Node.js 24+**。以下命令从 [npm](https://www.npmjs.com/package/dsh-companion-im) 下载固定版本。双插件联动时请把 Core 也装在同一个 Web 配置下。
 
 ```sh
-npm pack dsh-companion-im@0.6.0
-dsh plugin --profile web add ./dsh-companion-im-0.6.0.tgz
+npm pack dsh-companion-im@0.7.0
+dsh plugin --profile web add ./dsh-companion-im-0.7.0.tgz
 dsh --profile web
 ```
 

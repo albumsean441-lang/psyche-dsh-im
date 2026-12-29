@@ -70,6 +70,18 @@ export interface GroupHistoryTurn {
   readonly entered?: boolean;
 }
 
+/** Transient QQ evidence. Never forward message text or quote content. */
+export interface GroupInteraction {
+  readonly sessionId: string;
+  readonly roomLabel?: string;
+  readonly botId: string;
+  readonly chatId: string;
+  readonly eventId: string;
+  readonly atMs: number;
+  readonly sender: { id: string; name?: string };
+  readonly targets: readonly { id: string; name?: string; kind: 'mention' | 'reply' }[];
+}
+
 export interface CompanionInboundEnvelope {
   readonly platform: ImPlatformKind;
   readonly botId: string;
@@ -95,6 +107,7 @@ export interface CompanionInboundEnvelope {
   /** Transport-only evidence. Never derive authorization from displayed names or text. */
   readonly qqEvent?: {
     readonly authorBot?: boolean;
+    readonly peers?: readonly { id: string; name?: string; bot: boolean; needsWitness: boolean }[];
     readonly selfOnly: boolean;
     readonly otherMember?: string;
     readonly otherBot?: boolean;
@@ -205,6 +218,8 @@ export interface ProactiveOutboxEnvelope {
 }
 
 export interface PsycheCompanionBridgeLike {
+  recordGroupInteraction?(event: GroupInteraction): boolean;
+  readonly supportsOutboxDryRun?: true;
   readonly contractVersion: 1;
   readonly pluginVersion: string;
   ensureImScopeBound(sessionId: string, envelope: CompanionInboundEnvelope, nowIso?: string): any;
@@ -256,7 +271,8 @@ export interface PsycheCompanionBridgeLike {
   registerImConnectionProbe?(probe: () => boolean): () => void;
   manageGroupTrial?(sessionId: string, request: Record<string, unknown>): unknown;
   setOutboxTransport(
-    transport: ((receipt: ProactiveOutboxEnvelope) => Promise<'sent' | 'waiting' | 'channel_ignored' | 'channel_gone'>) | null,
+    transport: ((receipt: ProactiveOutboxEnvelope) => Promise<'sent' | 'dry_run' | 'waiting' | 'channel_ignored' | 'channel_gone'>) | null,
+    options?: {reportsDryRun:true},
   ): () => void;
   flushOutbox(): Promise<number>;
   enqueueProactiveTest(params: {
