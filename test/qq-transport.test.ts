@@ -193,6 +193,17 @@ test('QqOfficialTransport enforces passive cap, Markdown 40034090 fallback, voic
     const status = await transport.start();
     assert.equal(status.state, 'connected');
 
+    const receiptOnly = { conversationType:'group' as const, chatId:'G1', passiveMsgId:'source', requirePassiveImage:true };
+    const jpeg = {kind:'image' as const, localPath:'test.jpg', delayMs:0, index:0};
+    const failedImage = await transport.sendSegment(receiptOnly,jpeg);
+    assert.equal(failedImage.ok,false);
+    assert.equal(sendCalls.length,0); // never degrade this image into a placeholder text
+    const exhausted = await transport.sendSegment({...receiptOnly,passiveRepliesUsed:5},jpeg);
+    assert.equal(exhausted.errorCode,'proactive_refused');
+    assert.equal(sendCalls.length,0);
+    assert.deepEqual((transport as any).receiptKeys({message:{id:'uploaded',ext_info:{ref_idx:'quoted'}}}),
+      {providerMessageId:'uploaded',providerQuoteId:'quoted'});
+
     // 1. Markdown rejected (40034090) automatically degrades to plain msgType=0 with incremented msg_seq
     const r1 = await transport.sendSegment(
       { conversationType: 'direct', chatId: 'U1', passiveMsgId: 'in_1', passiveRepliesUsed: 0, preferMarkdown: true },

@@ -491,6 +491,32 @@ export const COMPANION_IM_CSS = `
 }
 .cim-wb-tabs, .cim-wb-topbar { flex-wrap: wrap; }
 .cim-mm { display: grid; gap: 14px; }
+.cim-learning fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.cim-learning .cim-select { max-width: 100%; width: auto; }
+.cim-learning .cim-mm-actions, .cim-learn-card { min-width: 0; overflow-wrap: anywhere; }
+.cim-learn-card { font-variant-numeric: tabular-nums; container-type: inline-size; }
+.cim-learn-card form { display: grid; gap: 6px; }
+.cim-learn-card summary { font-weight: 500; }
+.cim-learn-card small, .cim-learn-tag { font-size: 11px; background: rgba(14,165,233,.11); padding: 4px 8px; border-radius: 7px; }
+.cim-learn-tag { align-self: flex-start; }
+.cim-learn-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+@container (max-width: 360px) { .cim-learn-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.cim-learn-order { display:grid; gap:8px; margin:10px 0 4px; }
+.cim-learn-order > div { display:grid; grid-template-columns:minmax(96px,1fr) minmax(45px,2fr) auto; gap:10px; align-items:center; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.cim-learn-order progress { width:100%; height:8px; accent-color:#7290b4; }
+.cim-learn-order > div:first-child progress { accent-color:#27c7ac; }
+.cim-learn-metrics > div { display: grid; gap: 4px; padding: 9px; border-radius: 9px; background: rgba(125,145,180,.09); }
+.cim-learn-metrics span { font-size: 11px; opacity: .8; }
+.cim-learn-metrics strong { font-size: 16px; font-weight: 550; }
+.cim-learn-vote { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; padding: 8px 0; font-size: 12px; border-bottom: 1px solid rgba(125,145,180,.15); }
+.cim-search { margin: 0 auto; max-width: 1140px; width: 100%; }
+.cim-search .cim-mm { min-width: 0; }
+.cim-search .cim-search-rooms { grid-template-columns: repeat(auto-fit,minmax(min(400px,100%),1fr)); }
+.cim-search .cim-card { display: flex; flex-direction: column; }
+.cim-search .cim-textarea { min-height: 54px; resize: vertical; width: 100%; }
+.cim-search .cim-mm-toggle { overflow-wrap: anywhere; }
+.cim-search-meter { padding: 16px 18px; border: 1px solid rgba(14,165,233,.24); border-radius: 12px; background: rgba(14,165,233,.055); font-variant-numeric: tabular-nums; }
+.cim-search-meter progress { display: block; width: 100%; height: 8px; margin: 10px 0; accent-color: #0ea5e9; }
 .cim-mm-columns, .cim-assets-layout { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); align-items: start; min-width: 0; border: 0; padding: 0; margin: 0; }
 .cim-mm-card { min-width: 0; gap: 14px; padding: 18px; font-size: 13px; }
 .cim-mm-card h3 { font-size: 15px; letter-spacing: .02em; margin: 0; }

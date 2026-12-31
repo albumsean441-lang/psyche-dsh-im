@@ -218,6 +218,10 @@ export interface ProactiveOutboxEnvelope {
 }
 
 export interface PsycheCompanionBridgeLike {
+  /** Snapshot for comparison only. Actual calls must pass the DSH pipeline again. */
+  inspectImTool?(agent: object, name: string, captured?: object): {
+    fingerprint: string; scope: string; kind: string; allowed: boolean;
+  } | undefined;
   recordGroupInteraction?(event: GroupInteraction): boolean;
   readonly supportsOutboxDryRun?: true;
   readonly contractVersion: 1;
@@ -246,6 +250,8 @@ export interface PsycheCompanionBridgeLike {
       readonly maxMergedChars: number;
     };
   }>;
+  /** Non-consuming check before a tool sends an in-turn media receipt. */
+  isTurnSilent?(sessionId: string, turn: number): boolean;
   consumeSilence?(sessionId: string, turn: number): boolean;
   /** In-process only. Reserve a same-speaker continuation until DSH records its user message. */
   tryJoinGroupTurn?(sessionId: string, turn: number, chatId: string, senderId: string, messageId: string): boolean;
@@ -327,6 +333,8 @@ export interface ImBindingRecord {
   readonly sessionId: string;
   readonly title: string;
   readonly syncEnabled: boolean;
+  readonly searchEnabled?: boolean;
+  readonly searchRule?: import('./search-config.ts').SearchRule;
   readonly dryRun: boolean;
   readonly presetId: string;
   readonly nonMentionObserved: boolean;
@@ -383,7 +391,7 @@ export interface ImTimelineEntry {
   readonly sessionId: string;
   readonly bindingKey: string | null;
   readonly direction: 'inbound' | 'outbound' | 'system';
-  readonly source: 'qq_official' | 'onebot_v11' | 'dsh_web' | 'proactive_outbox' | 'local_debug';
+  readonly source: 'qq_official' | 'onebot_v11' | 'dsh_web' | 'proactive_outbox' | 'local_debug' | 'public_search' | 'tool_reply';
   readonly senderId: string;
   readonly senderName: string;
   readonly senderNameSource?: DisplayNameSource;

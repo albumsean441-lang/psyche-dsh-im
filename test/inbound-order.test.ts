@@ -28,7 +28,7 @@ function burstHub(delay: (input:any) => Promise<number>) {
   const hub = Object.create(CompanionSessionHub.prototype);
   const store = { getSettings:()=>({globalEnabled:true}), getBot:()=>({}), getBinding:()=>undefined,
     resolveAlias:()=>undefined };
-  Object.assign(hub, { store, pendingBursts:new Map(), attachBridgeIfReady:()=>{},
+  Object.assign(hub, { store, pendingBursts:new Map(), liveSearches:new WeakMap(), liveInputs:new WeakMap(), attachBridgeIfReady:()=>{},
     resolveBridge:()=>({ debounceDelay:delay }),
     enqueueBurst:async (_:string,parts:CompanionInboundEnvelope[])=>seen.push(hub.mergeBurst(parts)) });
   return { hub, seen };

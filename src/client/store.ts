@@ -32,6 +32,8 @@ export interface ClientBinding {
   readonly sessionId: string;
   readonly title: string;
   readonly syncEnabled: boolean;
+  readonly searchEnabled?: boolean;
+  readonly searchRule?: import('../search-config.ts').SearchRule;
   readonly dryRun: boolean;
   readonly presetId: string;
   readonly nonMentionObserved: boolean;
@@ -524,7 +526,7 @@ class CompanionImClientStore {
 
   async updateBinding(
     bindingKey: string,
-    patch: { syncEnabled?: boolean; dryRun?: boolean; title?: string },
+    patch: { syncEnabled?: boolean; dryRun?: boolean; title?: string; searchEnabled?: boolean },
   ): Promise<void> {
     await apiJson('/binding', {
       method: 'PATCH',

@@ -15,6 +15,9 @@ test('host version ranges and the installable bundle agree in the IM package and
   assert.equal(root.version, pkg.version);
   assert.equal(root.engines.dsh, pkg.engines.dsh);
   assert.match(pkg.engines.dsh, /\b0\.3\.0-rc\.2\b/);
+  for (const tested of ['0.4.0-rc.2', '0.4.1-alpha.1']) {
+    assert.ok(pkg.engines.dsh.split(' || ').includes(tested));
+  }
   assert.match(pkg.engines.dsh, /\b0\.2\.2-rc\.5\b/);
   assert.deepEqual(root.peerDependencies, pkg.peerDependencies);
   assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-base'], pkg.engines.dsh);

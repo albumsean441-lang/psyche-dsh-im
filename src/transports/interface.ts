@@ -22,6 +22,8 @@ export interface TransportSendTarget {
   readonly msgSeqOffset?: number;
   /** Number of passive replies already spent on `passiveMsgId`. */
   readonly passiveRepliesUsed?: number;
+  /** A tool receipt must never turn into a proactive message or placeholder text. */
+  readonly requirePassiveImage?: boolean;
   /** Whether to prefer Markdown (msg_type=2) when supported. */
   readonly preferMarkdown?: boolean;
 }
@@ -54,6 +56,8 @@ export interface ImTransport {
   start(): Promise<TransportStatusSnapshot>;
   stop(): Promise<void>;
   sendGroupCommand?(group: string, replyId: string, member: string, command: string): Promise<boolean>;
+  sendGroupCommandReceipt?(group: string, replyId: string, member: string, command: string):
+    Promise<{sent:boolean; quote?:string}>;
   sendSegment(
     target: TransportSendTarget,
     segment: OutboundSegment,

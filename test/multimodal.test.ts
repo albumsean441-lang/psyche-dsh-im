@@ -90,6 +90,7 @@ test('admin API supports vision upload, private keys, editing and non-destructiv
   assert.equal((await api('multimodal', 'PATCH', { ...vision, ...speech, collectGroups: [group], tagUploads: true })).config.hasChatKey, true);
   assert.equal((await api('multimodal', 'PATCH', { collectGroups: ['bot:direct:dm'] })).ok, false);
   assert.equal((await api('multimodal')).config.hasSpeechKey, true);
+  assert.deepEqual((await api('multimodal')).stats.daily, store.recognitionReport());
   assert.equal((await api('stickers', 'POST', { tag: '坏文件', dataBase64: 'b29wcw==', fileName: 'fake.jpg' })).ok, false);
   const image = { tag: '', dataBase64: png.toString('base64') };
   const { sticker } = await api('stickers', 'POST', image);
@@ -133,6 +134,7 @@ test('group vision uses a capped queue, only current enabled groups and direct i
   assert.doesNotMatch(uploads[0], /private-sender|private-message|room|file:|https:/);
   assert.equal(store.listStickers().length, 1);
   assert.equal(store.listStickers()[0].status, 'ready');
+  assert.equal(store.recognitionReport().ready, 1);
   assert.match(hub.stickers.hint('group')!, /开心/);
   assert.equal(hub.stickers.hint('direct'), undefined);
   await hub.deliverAssistantReply('other', '好呀[表情:拍手]');
@@ -169,6 +171,8 @@ test('manual approval is required for low confidence, sensitive and unclassified
   store.deleteSticker(record.stickerId);
   const restart = new CompanionImStateStore(dir);
   assert.equal(restart.reserveRecognition(record.digest!, 30), false);
+  assert.deepEqual(restart.recognitionReport(), { day: new Date().toISOString().slice(0,10), used:5, pending:1,
+    ready:0, notShareable:1, notSticker:1, lowConfidence:1, failed:1, untagged:0, cancelled:0, unknown:0 });
 });
 
 test('recognition cancellation prevents late admission, vision failures preserve a manual upload', async t => {
@@ -184,11 +188,84 @@ test('recognition cancellation prevents late admission, vision failures preserve
   release();
   await hub.stickers.idle();
   assert.equal(store.listStickers().length, 0);
+  assert.equal(store.recognitionReport().cancelled, 1);
+  assert.equal(store.recognitionReport().failed, 0);
   const other = fixture(t, async () => new Response('no', { status: 500 }), { ...vision, tagUploads: true });
   const uploaded = await other.hub.stickers.upload(png, '好耶');
   assert.ok(uploaded.warning);
   assert.equal(uploaded.sticker.tag, '好耶');
   assert.equal(uploaded.sticker.status, 'ready');
+});
+
+test('old usage remains unclassified; settlement is single use and never credited to another UTC day', t => {
+  const { store,dir } = fixture(t, async () => assert.fail('no model'));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-31T23:59:58Z') });
+  assert.ok(store.reserveRecognition('old',4));
+  const complete = store.beginRecognition('reserved',4)!;
+  complete('untagged');
+  complete('failed');
+  const late = store.beginRecognition('late',4)!;
+  const copy = new CompanionImStateStore(dir).recognitionReport();
+  assert.equal(copy.used,3);
+  assert.equal(copy.unknown,2);
+  assert.equal(copy.untagged,1);
+  assert.equal(copy.failed,0);
+  assert.doesNotMatch(JSON.stringify(copy),/reserved|late|old|private-sender/);
+  t.mock.timers.tick(3000);
+  assert.equal(store.recognitionReport().used,0);
+  store.beginRecognition('new',4)!('ready');
+  late('failed');
+  assert.equal(store.recognitionReport().used,1);
+  assert.equal(store.recognitionReport().ready,1);
+  assert.equal(store.recognitionReport().failed,0);
+});
+
+test('paused sync and missing vision configuration consume no recognition quota', async t => {
+  const { store,hub,envelope } = fixture(t, async () => assert.fail('no vision'), { ...vision,collectGroups:[group] });
+  store.updateBinding(group,{syncEnabled:false});
+  hub.stickers.observe(envelope(1));
+  await hub.stickers.idle();
+  store.updateBinding(group,{syncEnabled:true});
+  store.saveMediaConfig({...store.getMediaConfig(),visionModel:'',chatUrl:''});
+  hub.stickers.observe(envelope(2));
+  await hub.stickers.idle();
+  assert.equal(store.recognitionReport().used,0);
+});
+
+test('a later group message or sticker removal drops only the stale sticker, keeping text and delivery counts', async t => {
+  for (const cause of ['conversation','removal','retag','policy']) {
+    const {hub,store,sent,transport} = fixture(t,async () => assert.fail('no external calls'));
+    await hub.stickers.upload(png,'鼓掌');
+    const before = transport.sendSegment;
+    transport.sendSegment = async (target,segment) => {
+      const sent = await before(target,segment);
+      if (segment.index===0) {
+        if(cause==='conversation') store.updateBinding(group,{lastPassiveMsgId:'later',lastPassiveMsgAt:Date.now()});
+        if(cause==='removal') store.deleteSticker(store.listStickers()[0].stickerId);
+        if(cause==='retag') hub.stickers.edit(store.listStickers()[0].stickerId,{tags:['生气']});
+        if(cause==='policy') hub.cancelMediaRequests();
+      }
+      return sent;
+    };
+    const entry=await hub.deliverAssistantReply('room','第一句[表情:鼓掌]第二句');
+    assert.equal(entry.status,'sent',cause);
+    assert.match(entry.errorText!,/表情/);
+    assert.deepEqual(sent.map(s=>s.kind==='text'?s.text:s.kind),['第一句','第二句']);
+    assert.equal(entry.bubbles.length,2);
+    assert.ok(entry.bubbles.every(b=>b.delivered));
+  }
+});
+
+test('expired and missing sticker-only replies never expose markup or produce a delivery receipt', async t => {
+  const {hub,sent}=fixture(t,async()=>assert.fail('unexpected'));
+  await hub.stickers.upload(png,'鼓掌');
+  const old = { sender:'member', started:Date.now()-11_000, redirected:false, sent:false, canRedirect:false };
+  for(const tag of ['鼓掌','不存在']) {
+    const entry=await hub.deliverAssistantReply('room','[表情:'+tag+']',{draft:old});
+    assert.equal(entry.status,'interrupted');
+    assert.equal(entry.deliveredAtIso,undefined);
+    assert.equal(sent.length,0);
+  }
 });
 
 test('GIF classifier uses only the first frame, preserves original and excludes control tags', () => {

@@ -29,7 +29,9 @@ interface MediaReply {
   ok: boolean;
   config: PublicMediaConfig;
   catalog?: ModelCatalog;
-  stats: { added: number; checked: number; failed: number; skipped: number };
+  stats: { added: number; checked: number; failed: number; skipped: number;
+    daily?: { day: string; used: number; ready: number; pending: number; notSticker: number; notShareable: number;
+      lowConfidence: number; untagged: number; failed: number; cancelled: number; unknown: number } };
   error?: string;
 }
 
@@ -114,6 +116,7 @@ export function MultimodalPanel({ bindings, dryRun }: { bindings: readonly Clien
         d.visionRoute ? '文本模型 ID' : '默认复用自定义识图模型'),
       secret('chatKey', d.hasChatKey),
       hint('自定义模型共用此地址和密钥。更换地址时需重填密钥。远程使用 HTTPS，本机支持回环地址。')));
+  const day = stats?.daily;
   const library = card('上传与群聊收图',
     toggle('上传后自动识别标签', d.tagUploads, v => patch({ tagUploads: v })),
     hint('人工填写的标签优先。可在「表情包与别名库」修改标签、审核候选或移除表情。'),
@@ -124,7 +127,13 @@ export function MultimodalPanel({ bindings, dryRun }: { bindings: readonly Clien
       toggle(g.title + ' · ' + g.botId, d.collectGroups.includes(g.bindingKey), enabled => patch({
         collectGroups: enabled ? [...d.collectGroups, g.bindingKey] : d.collectGroups.filter(id => id !== g.bindingKey),
       }), g.bindingKey))) : hint('尚未绑定 QQ 群。建立群聊会话后，群名会显示在这里。'),
-    stats && hint('本次运行截至读取时已识别 ' + stats.checked + ' 张，入库或待审 ' + stats.added +
+    day ? h('div', null,
+      h('strong', null, day.day + ' · UTC 识图已用 ' + day.used + ' 次'),
+      hint('自动入库 ' + day.ready + ' · 转入待审 ' + day.pending + ' · 非表情 ' + day.notSticker +
+        ' · 不宜共享 ' + day.notShareable + ' · 低置信 ' + day.lowConfidence + ' · 缺标签 ' + day.untagged),
+      hint('调用失败 ' + day.failed + ' · 取消 ' + day.cancelled + ' · 处理中或旧版未记录 ' + day.unknown +
+        '。北京时间每天 08:00 重置，人工审核不改变首次识别统计。'))
+      : stats && hint('本次运行截至读取时已识别 ' + stats.checked + ' 张，入库或待审 ' + stats.added +
       ' 张，未收录 ' + stats.skipped + ' 张，失败 ' + stats.failed + ' 张。'));
   const provider = card('语音合成服务',
     toggle('自动合成语音', d.speechEnabled, v => patch({ speechEnabled: v })),

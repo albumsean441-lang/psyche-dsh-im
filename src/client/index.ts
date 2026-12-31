@@ -23,6 +23,8 @@ import {
 import { imStore } from './store.ts';
 import { SocialPanel } from './social.ts';
 import { MultimodalPanel } from './media.ts';
+import { SearchPanel } from './search.ts';
+import { LearningPanel } from './tool-learning.ts';
 import { installCompanionImStyles } from './styles.ts';
 
 const h = React.createElement;
@@ -490,7 +492,7 @@ export function SessionImRightPane(props: { readonly sessionId?: string }) {
 
 export function CompanionImWorkbenchPage() {
   const state = useImStore();
-  const [tab, setTab] = React.useState<'im' | 'bots' | 'assets' | 'media' | 'social' | 'system'>('im');
+  const [tab, setTab] = React.useState<'im' | 'bots' | 'assets' | 'media' | 'social' | 'search' | 'learning' | 'system'>('im');
   const [selectedSessionId, setSelectedSessionId] = React.useState<string>('');
   const [editingWbTitle, setEditingWbTitle] = React.useState(false);
   const [wbTitleDraft, setWbTitleDraft] = React.useState('');
@@ -537,7 +539,9 @@ export function CompanionImWorkbenchPage() {
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'bots' ? 'primary' : ''}`, onClick: () => setTab('bots') }, `QQ 扫码与机器人 (${state.bots.length})`),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'assets' ? 'primary' : ''}`, onClick: () => setTab('assets') }, '表情包与别名库'),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'media' ? 'primary' : ''}`, onClick: () => setTab('media') }, '多模态'),
+        h('button', { type: 'button', className: `cim-btn sm ${tab === 'search' ? 'primary' : ''}`, onClick: () => setTab('search') }, '联网搜索'),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'social' ? 'primary' : ''}`, onClick: () => setTab('social') }, '社会学习'),
+        h('button', { type: 'button', className: `cim-btn sm ${tab === 'learning' ? 'primary' : ''}`, onClick: () => setTab('learning') }, '工具学习'),
         h('button', { type: 'button', className: `cim-btn sm ${tab === 'system' ? 'primary' : ''}`, onClick: () => setTab('system') }, '全局设置与健康'),
       ),
     ),
@@ -652,6 +656,14 @@ export function CompanionImWorkbenchPage() {
                       },
                       activeBinding.syncEnabled ? '暂停 QQ 同步' : '开启 QQ 同步',
                     ),
+                    activeBinding.platform === 'qq_official' &&
+                      (activeBinding.conversationType === 'group' || activeBinding.presetId === state.presets.owner)
+                      ? h('button', {
+                        type: 'button', className: 'cim-btn sm',
+                        title: '搜索行为由「联网搜索」和 DSH 陪伴工具权限共同控制。关键词会交给 DSH 搜索服务，可能产生费用。',
+                        'aria-pressed': !!activeBinding.searchEnabled,
+                        onClick: () => void imStore.updateBinding(activeBinding.bindingKey, { searchEnabled: !activeBinding.searchEnabled }),
+                      }, activeBinding.searchEnabled ? '关闭联网搜索' : '开启联网搜索') : null,
                     h(
                       'button',
                       {
@@ -696,6 +708,10 @@ export function CompanionImWorkbenchPage() {
         )
       : tab === 'bots'
         ? h('div', { className: 'cim-scroll-page' }, h(QrAndBotPanel, { bots: state.bots, qrSession: state.qrSession }))
+        : tab === 'search'
+          ? h('div', { className: 'cim-scroll-page' }, h(SearchPanel, { dryRun: state.settings.globalDryRun }))
+        : tab === 'learning'
+          ? h('div',{className:'cim-scroll-page'},h(LearningPanel))
         : tab === 'social'
           ? h('div', { className: 'cim-scroll-page' }, h(SocialPanel))
         : tab === 'media'

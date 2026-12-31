@@ -77,6 +77,14 @@ export function apply(ctx: DshHostContextLike & Record<string, any>, rawConfig: 
     });
     if (typeof offSession === 'function') cleanups.push(offSession);
 
+    const offDispatch = ctx.on('tools/execute', (exec: any, next: () => Promise<any>) =>
+      hub.learning.around(exec, () => hub.toolImages.around(exec, next)), { global: true });
+    if (typeof offDispatch === 'function') cleanups.push(offDispatch);
+    const offResult = ctx.on('tools/result', (exec: any, result: any) => {
+      hub.learning.settle(exec, result);
+    }, { global: true });
+    if (typeof offResult === 'function') cleanups.push(offResult);
+
     // Re-attempt bridge attachment whenever a Cordis service (such as `psycheCompanion`) becomes available
     const offService = ctx.on('internal/service', (serviceName: string) => {
       if (serviceName === 'psycheCompanion') {
@@ -86,9 +94,14 @@ export function apply(ctx: DshHostContextLike & Record<string, any>, rawConfig: 
     if (typeof offService === 'function') cleanups.push(offService);
   }
 
-  hub.social.mount(safeGet(ctx, 'tools'));
+  const mountTools = (context: any) => {
+    const tools = safeGet(context, 'tools');
+    hub.social.mount(tools);
+    hub.search.mount(tools);
+  };
+  mountTools(ctx);
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['tools'], (subCtx: any) => { hub.social.mount(safeGet(subCtx, 'tools')); });
+    ctx.inject(['tools'], (subCtx: any) => { mountTools(subCtx); });
   }
 
   // Register same-origin HTTP + SSE routes on DSH `ctx.webServer`

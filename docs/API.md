@@ -17,6 +17,15 @@ console.table({ version, bridgeConnected, bridgeVersion, botsCount, bindingsCoun
 
 `version` 来自 IM，`bridgeVersion` 来自当前 Core。`bridgeConnected` 只能证明进程内桥接可见。生产环境还要查机器人卡片。
 
+## 搜索和工具学习
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET / PATCH | `/search` | 查看或修改搜索模式、额度、过滤规则、会话列表。修改时带上当前 `revision`，发生 409 时重新读取并核对会话。 |
+| GET / PATCH | `/tool-learning?key=…` | 读取绑定的入口、统计和排序。修改按请求体里的绑定与版本校验，支持反馈、费用、用途关联与暂停。 |
+
+这些路由只管理配置和统计。搜索与工具执行走 DSH 权限检查，战绩图仅接受当前工具在进程内提交的回执请求。详见[运行指南](./OPERATIONS.md#联网搜索与外部工具权限)。
+
 ## 会话与机器人
 
 | 方法 | 路径 | 参数和影响 |

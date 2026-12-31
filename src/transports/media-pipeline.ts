@@ -80,7 +80,7 @@ function isAllowedDownloadHost(rawUrl: string): boolean {
 
 // Skip length-delimited metadata (including embedded EXIF thumbnails), byte
 // stuffing and restart markers. A scan without its own EOI is incomplete.
-function completeJpeg(data: Buffer): boolean {
+export function completeJpeg(data: Buffer): boolean {
   let pos = 2;
   let scan = false;
   while (pos < data.length) {
